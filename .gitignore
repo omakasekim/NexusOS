@@ -1,0 +1,17 @@
+# Build artifacts
+target/
+bin/
+build/
+*.exe
+*.dll
+*.dylib
+*.so
+*.o
+*.a
+*.pdb
+
+# Logs and environment
+*.log
+.DS_Store
+.DS_Store?
+._*

@@ -1,0 +1,15 @@
+[package]
+name = "nexus-kernel"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "nexus_kernel"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "nexus-os-kernel"
+path = "src/main.rs"
+
+[dependencies]
+# Zero external crates for instant offline compilation!

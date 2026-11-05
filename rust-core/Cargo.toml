@@ -1,0 +1,15 @@
+[package]
+name = "nexus-core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "nexus_core"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "nexus-daemon"
+path = "src/main.rs"
+
+[dependencies]
+# Standard library only for pure zero-cost, no network overhead, instant compilation!
