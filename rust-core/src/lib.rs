@@ -39,8 +39,12 @@ pub struct RustBenchmarkStats {
     pub crypto_elapsed_ns: u64,
 }
 
+/// Runs all three Rust core benchmarks and writes results into `out_stats`.
+///
+/// # Safety
+/// `out_stats` must either be null or point to a valid, properly aligned, writable `RustBenchmarkStats`.
 #[no_mangle]
-pub extern "C" fn nexus_rust_run_benchmarks(
+pub unsafe extern "C" fn nexus_rust_run_benchmarks(
     matrix_iters: u64,
     telemetry_samples: u64,
     crypto_blocks: u64,

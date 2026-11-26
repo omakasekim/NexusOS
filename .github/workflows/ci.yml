@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Polyglot Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          components: clippy
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
+        with:
+          go-version: "1.24"
+      - name: Build Carbon Runner (C++17)
+        run: make carbon
+      - name: Lint & Test Rust Microkernel and SIMD Core
+        run: |
+          (cd os-kernel && cargo clippy --all-targets -- -D warnings && cargo test)
+          (cd rust-core && cargo clippy --all-targets -- -D warnings && cargo test)
+      - name: Vet & Test Go Gateway
+        run: |
+          (cd go-gateway && go vet ./... && go test -race -v ./...)
+      - name: Run Unified Polyglot Test Suite
+        run: make test

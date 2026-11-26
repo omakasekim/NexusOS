@@ -21,7 +21,7 @@ fn handle_syscall_client(mut stream: TcpStream, kernel_arc: Arc<Mutex<KernelCore
 
         let trimmed = line.trim();
         let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        let call_type = tokens.get(0).copied().unwrap_or("");
+        let call_type = tokens.first().copied().unwrap_or("");
         let arg1 = tokens.get(1).copied().unwrap_or("");
         let arg2 = tokens.get(2).copied().unwrap_or("");
 

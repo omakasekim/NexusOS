@@ -1,17 +1,5 @@
-# Build artifacts
-target/
-bin/
-build/
-*.exe
-*.dll
-*.dylib
-*.so
-*.o
-*.a
-*.pdb
-
-# Logs and environment
-*.log
+carbon/bin/
+go-gateway/bin/
+os-kernel/target/
+rust-core/target/
 .DS_Store
-.DS_Store?
-._*

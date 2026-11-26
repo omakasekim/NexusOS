@@ -72,7 +72,13 @@ impl LockFreeRingBuffer {
     pub fn stats(&self) -> (usize, usize, usize) {
         let pushed = self.total_pushed.load(Ordering::Relaxed);
         let popped = self.total_popped.load(Ordering::Relaxed);
-        let current_len = if pushed >= popped { pushed - popped } else { 0 };
+        let current_len = pushed.saturating_sub(popped);
         (pushed, popped, current_len)
+    }
+}
+
+impl Default for LockFreeRingBuffer {
+    fn default() -> Self {
+        Self::new()
     }
 }

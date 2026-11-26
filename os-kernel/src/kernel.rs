@@ -1,7 +1,7 @@
 #![allow(dead_code, unused_variables)]
 // NexusOS Microkernel Core Engine in Rust
 use std::time::Instant;
-use crate::scheduler::TaskScheduler;
+use crate::scheduler::{TaskScheduler, escape_json_str};
 use crate::vfs::VirtualFileSystem;
 
 pub struct KernelCore {
@@ -13,6 +13,12 @@ pub struct KernelCore {
     pub scheduler: TaskScheduler,
     pub vfs: VirtualFileSystem,
     pub active_carbon_drivers: Vec<String>,
+}
+
+impl Default for KernelCore {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl KernelCore {
@@ -59,7 +65,7 @@ impl KernelCore {
     pub fn tick(&mut self) {
         self.ticks += 1;
         self.interrupt_count += 1;
-        if self.ticks % 10 == 0 {
+        if self.ticks.is_multiple_of(10) {
             self.scheduler.schedule_next();
         }
     }
@@ -82,25 +88,62 @@ impl KernelCore {
                 )
             }
             "SYS_DMESG" => {
-                let logs: Vec<String> = self.dmesg.iter().map(|s| format!("\"{}\"", s.replace('"', "\\\""))).collect();
+                let logs: Vec<String> = self
+                    .dmesg
+                    .iter()
+                    .map(|s| format!("\"{}\"", escape_json_str(s)))
+                    .collect();
                 format!("{{\"dmesg\":[{}]}}", logs.join(","))
             }
             "SYS_CAT" => {
+                let path = escape_json_str(arg1);
                 if let Some(content) = self.vfs.read(arg1) {
-                    format!("{{\"success\":true,\"path\":\"{}\",\"content\":\"{}\"}}", arg1, content.replace('\n', "\\n").replace('"', "\\\""))
+                    format!(
+                        "{{\"success\":true,\"path\":\"{}\",\"content\":\"{}\"}}",
+                        path,
+                        escape_json_str(content)
+                    )
                 } else {
-                    format!("{{\"success\":false,\"error\":\"No such file or directory: {}\"}}", arg1)
+                    format!("{{\"success\":false,\"error\":\"No such file or directory: {}\"}}", path)
+                }
+            }
+            "SYS_WRITE" => match self.vfs.write_checked(arg1, arg2) {
+                Ok(clean) => format!(
+                    "{{\"success\":true,\"path\":\"{}\",\"bytes\":{}}}",
+                    escape_json_str(&clean),
+                    arg2.len()
+                ),
+                Err(err) => format!(
+                    "{{\"success\":false,\"error\":\"{}\"}}",
+                    escape_json_str(err)
+                ),
+            },
+            "SYS_RM" => {
+                if self.vfs.remove(arg1) {
+                    format!("{{\"success\":true,\"path\":\"{}\"}}", escape_json_str(arg1))
+                } else {
+                    format!(
+                        "{{\"success\":false,\"error\":\"No such file: {}\"}}",
+                        escape_json_str(arg1)
+                    )
                 }
             }
             "SYS_LS" => {
                 let entries = self.vfs.list(arg1);
-                let json_entries: Vec<String> = entries.iter().map(|e| format!("\"{}\"", e)).collect();
-                format!("{{\"success\":true,\"dir\":\"{}\",\"entries\":[{}]}}", arg1, json_entries.join(","))
+                let json_entries: Vec<String> = entries
+                    .iter()
+                    .map(|e| format!("\"{}\"", escape_json_str(e)))
+                    .collect();
+                format!(
+                    "{{\"success\":true,\"dir\":\"{}\",\"entries\":[{}]}}",
+                    escape_json_str(arg1),
+                    json_entries.join(",")
+                )
             }
             "SYS_SPAWN" => {
                 let pid = self.scheduler.spawn(arg1, 2, 1, 8192, 3);
                 self.log_dmesg(&format!("[+{:.4}s] Process '{}' spawned with PID {}", self.boot_time.elapsed().as_secs_f64(), arg1, pid));
-                format!("{{\"success\":true,\"pid\":{},\"name\":\"{}\"}}", pid, arg1)
+                format!("{{\"success\":true,\"pid\":{},\"name\":\"{}\"}}", pid, escape_json_str(arg1))
             }
             "SYS_KILL" => {
                 let pid: usize = arg1.parse().unwrap_or(999);
@@ -111,21 +154,91 @@ impl KernelCore {
                     format!("{{\"success\":false,\"error\":\"Cannot kill process {}\"}}", pid)
                 }
             }
+            "SYS_REAP" => {
+                let reaped = self.scheduler.reap_zombies();
+                format!("{{\"success\":true,\"reaped\":{}}}", reaped)
+            }
             "SYS_INSMOD" => {
                 let driver_name = arg1;
                 if !self.active_carbon_drivers.contains(&driver_name.to_string()) {
                     self.active_carbon_drivers.push(driver_name.to_string());
                 }
                 self.log_dmesg(&format!("[+{:.4}s] Dynamic Carbon Driver '{}' loaded into Kernel Ring 1", self.boot_time.elapsed().as_secs_f64(), driver_name));
-                format!("{{\"success\":true,\"driver\":\"{}\",\"status\":\"LOADED_RING_1\"}}", driver_name)
+                format!("{{\"success\":true,\"driver\":\"{}\",\"status\":\"LOADED_RING_1\"}}", escape_json_str(driver_name))
             }
             "SYS_DRIVER_STATUS" => {
-                let drivers: Vec<String> = self.active_carbon_drivers.iter().map(|d| format!("\"{}\"", d)).collect();
+                let drivers: Vec<String> = self
+                    .active_carbon_drivers
+                    .iter()
+                    .map(|d| format!("\"{}\"", escape_json_str(d)))
+                    .collect();
                 format!("{{\"drivers\":[{}],\"subsystem\":\"Google Carbon Hardware Bus\"}}", drivers.join(","))
             }
             _ => {
-                format!("{{\"error\":\"Invalid syscall code: {}\"}}", call_type)
+                format!("{{\"error\":\"Invalid syscall code: {}\"}}", escape_json_str(call_type))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scheduler::ProcessState;
+
+    #[test]
+    fn scheduler_maintains_single_running_process_invariant() {
+        let mut kernel = KernelCore::new();
+        for _ in 0..80 {
+            kernel.tick();
+            let running = kernel
+                .scheduler
+                .processes
+                .iter()
+                .filter(|p| p.state == ProcessState::Running)
+                .count();
+            assert_eq!(running, 1, "exactly one process may be RUNNING on single CPU");
+        }
+        assert!(kernel.scheduler.context_switches >= 8);
+    }
+
+    #[test]
+    fn protected_pids_cannot_be_killed_and_zombies_can_be_reaped() {
+        let mut kernel = KernelCore::new();
+        for pid in 0..=4 {
+            assert!(!kernel.scheduler.kill(pid));
+        }
+        let pid = kernel.scheduler.spawn("worker", 2, 1, 4096, 3);
+        assert!(pid >= 5);
+        assert!(kernel.scheduler.kill(pid));
+        let reap_resp = kernel.handle_syscall("SYS_REAP", "", "");
+        assert_eq!(reap_resp, "{\"success\":true,\"reaped\":1}");
+        assert!(kernel.scheduler.processes.iter().all(|p| p.pid != pid));
+    }
+
+    #[test]
+    fn vfs_rejects_traversal_and_supports_write_read_list() {
+        let mut kernel = KernelCore::new();
+        let bad = kernel.handle_syscall("SYS_WRITE", "/etc/../shadow", "nope");
+        assert!(bad.contains("\"success\":false"), "{bad}");
+        assert!(kernel.vfs.read("/etc/../hostname").is_none());
+
+        let ok = kernel.handle_syscall("SYS_WRITE", "/tmp/hello.txt", "line1\n\"quoted\"");
+        assert!(ok.contains("\"success\":true"), "{ok}");
+        let cat = kernel.handle_syscall("SYS_CAT", "/tmp/hello.txt", "");
+        assert!(cat.contains("line1\\n\\\"quoted\\\""), "{cat}");
+        assert_eq!(kernel.vfs.list("/tmp"), vec!["hello.txt".to_string()]);
+    }
+
+    #[test]
+    fn dmesg_ring_buffer_is_bounded_and_json_safe() {
+        let mut kernel = KernelCore::new();
+        for i in 0..150 {
+            kernel.log_dmesg(&format!("entry \"{i}\" \\ test"));
+        }
+        assert!(kernel.dmesg.len() <= 101);
+        let resp = kernel.handle_syscall("SYS_DMESG", "", "");
+        assert!(resp.starts_with("{\"dmesg\":[") && resp.ends_with("]}"));
+        assert!(resp.contains("\\\"149\\\" \\\\ test"));
     }
 }

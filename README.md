@@ -1,4 +1,7 @@
 # NexusOS: Polyglot Microkernel & Operating System Architecture
+
+> Also available in Korean: [README.ko.md](README.ko.md)
+
 ### Rust Microkernel Core (Ring 0) &bull; Google Carbon Device Drivers (Ring 1) &bull; Go Userspace Init (PID 1 / Ring 3)
 
 ![NexusOS Architecture](https://img.shields.io/badge/OS-NexusOS%20Microkernel-purple)
@@ -141,13 +144,6 @@ Using pairwise `.zip()` iteration (e.g., `a.iter().zip(b.iter())`):
 1. **Bounds Check Elimination**: Evaluates `min(a.len(), b.len())` upfront, completely removing per-element bounds checking branches in inner loops.
 2. **LLVM Auto-Vectorization**: LLVM recognizes iterator zip folds and generates unrolled **SIMD FMA (Fused Multiply-Add)** vector instructions (AVX2/AVX-512 on x86, NEON on ARM).
 3. **Multi-Vector Pipelines**: Evaluates complex equations such as `zip(signals, thresholds, weights)` in a single branchless vectorized pipeline.
-
-# Run unit and integration tests across all 3 languages
-make test
-
-# Start the full polyglot stack
-make run
-```
 
 ---
 

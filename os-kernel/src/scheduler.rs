@@ -41,6 +41,12 @@ pub struct TaskScheduler {
     pub context_switches: u64,
 }
 
+impl Default for TaskScheduler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TaskScheduler {
     pub fn new() -> Self {
         let mut scheduler = Self {
@@ -93,6 +99,13 @@ impl TaskScheduler {
         false
     }
 
+    /// Reaps all terminated zombie processes and returns the number removed.
+    pub fn reap_zombies(&mut self) -> usize {
+        let before = self.processes.len();
+        self.processes.retain(|p| p.state != ProcessState::Zombie);
+        before - self.processes.len()
+    }
+
     pub fn schedule_next(&mut self) -> usize {
         if self.processes.is_empty() {
             return 0;
@@ -101,14 +114,21 @@ impl TaskScheduler {
         self.context_switches += 1;
         let prev_pid = self.current_pid;
 
-        // Find next Ready or Running process
-        let mut next_idx = 0;
-        for (i, p) in self.processes.iter().enumerate() {
-            if p.pid > prev_pid && (p.state == ProcessState::Ready || p.state == ProcessState::Running) {
-                next_idx = i;
-                break;
+        // Demote the currently running task back to Ready and account one quantum (10 ms).
+        if let Some(prev) = self.processes.iter_mut().find(|p| p.pid == prev_pid) {
+            if prev.state == ProcessState::Running {
+                prev.state = ProcessState::Ready;
+                prev.cpu_time_ns += 10_000_000;
             }
         }
+
+        // Find next Ready process with pid > prev_pid, wrapping around from index 0.
+        let next_idx = self
+            .processes
+            .iter()
+            .position(|p| p.pid > prev_pid && p.state == ProcessState::Ready)
+            .or_else(|| self.processes.iter().position(|p| p.state == ProcessState::Ready))
+            .unwrap_or(0);
 
         self.current_pid = self.processes[next_idx].pid;
         self.processes[next_idx].state = ProcessState::Running;
@@ -123,11 +143,28 @@ impl TaskScheduler {
                 1 => "Ring 1 [Carbon Driver]",
                 _ => "Ring 3 [Userspace/Go]",
             };
+            let escaped_name = escape_json_str(&p.name);
             items.push(format!(
                 "{{\"pid\":{},\"ppid\":{},\"name\":\"{}\",\"state\":\"{}\",\"ring\":\"{}\",\"memory_kb\":{},\"cpu_ns\":{}}}",
-                p.pid, p.ppid, p.name, p.state.as_str(), ring_str, p.memory_kb, p.cpu_time_ns
+                p.pid, p.ppid, escaped_name, p.state.as_str(), ring_str, p.memory_kb, p.cpu_time_ns
             ));
         }
         format!("[{}]", items.join(","))
     }
+}
+
+pub(crate) fn escape_json_str(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
 }

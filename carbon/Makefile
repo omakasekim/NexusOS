@@ -7,7 +7,7 @@ else
     EXE =
     MKDIR = mkdir -p bin
     RM_DIR = rm -rf bin
-    CXX ?= clang++
+    CXX ?= c++
 endif
 
 CXXFLAGS = -std=c++17 -O3 -Wall -Wextra -I./include

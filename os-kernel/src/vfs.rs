@@ -5,6 +5,12 @@ pub struct VirtualFileSystem {
     files: HashMap<String, String>,
 }
 
+impl Default for VirtualFileSystem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl VirtualFileSystem {
     pub fn new() -> Self {
         let mut vfs = Self {
@@ -26,21 +32,57 @@ impl VirtualFileSystem {
         vfs
     }
 
+    /// Validates an absolute VFS path, rejecting empty, relative, or traversal (`..`) paths.
+    pub fn validate_path(path: &str) -> Result<String, &'static str> {
+        if !path.starts_with('/') || path.contains('\0') {
+            return Err("path must be absolute and contain no NUL bytes");
+        }
+        let mut parts = Vec::new();
+        for seg in path.split('/') {
+            if seg.is_empty() || seg == "." {
+                continue;
+            }
+            if seg == ".." {
+                return Err("path traversal ('..') is forbidden");
+            }
+            parts.push(seg);
+        }
+        if parts.is_empty() {
+            return Err("path cannot target root directory as a file");
+        }
+        Ok(format!("/{}", parts.join("/")))
+    }
+
     pub fn read(&self, path: &str) -> Option<&String> {
-        self.files.get(path)
+        let clean = Self::validate_path(path).ok()?;
+        self.files.get(&clean)
     }
 
     pub fn write(&mut self, path: &str, content: &str) {
-        self.files.insert(path.to_string(), content.to_string());
+        if let Ok(clean) = Self::validate_path(path) {
+            self.files.insert(clean, content.to_string());
+        }
+    }
+
+    pub fn write_checked(&mut self, path: &str, content: &str) -> Result<String, &'static str> {
+        let clean = Self::validate_path(path)?;
+        self.files.insert(clean.clone(), content.to_string());
+        Ok(clean)
+    }
+
+    pub fn remove(&mut self, path: &str) -> bool {
+        let Ok(clean) = Self::validate_path(path) else {
+            return false;
+        };
+        self.files.remove(&clean).is_some()
     }
 
     pub fn list(&self, dir: &str) -> Vec<String> {
         let mut entries = Vec::new();
         let prefix = if dir.ends_with('/') { dir.to_string() } else { format!("{}/", dir) };
 
-        for (path, _) in &self.files {
-            if path.starts_with(&prefix) {
-                let rest = &path[prefix.len()..];
+        for path in self.files.keys() {
+            if let Some(rest) = path.strip_prefix(&prefix) {
                 if let Some(sub) = rest.split('/').next() {
                     let entry = sub.to_string();
                     if !entries.contains(&entry) {
