@@ -122,6 +122,8 @@ cd polyglot-system
 The launcher automatically compiles the Carbon toolchain, builds the Rust daemon with optimizations, compiles the Go gateway, launches both microservices, and opens the live web dashboard in your default browser at:
 -> **`http://localhost:8080`**
 
+The gateway listens on `127.0.0.1` only, because `/api/carbon/custom` runs submitted Carbon code. Pass `-host 0.0.0.0` to `nexus-gateway` to expose it on the network deliberately. Every `carbon-runner` call has a 30 s timeout, and custom snippets also get a 50,000,000-step budget (`carbon-runner --max-steps <n>`).
+
 ### Manual Build & Test via Make / CMake
 ```bash
 # Build all components (Carbon, Rust, Go)
@@ -129,6 +131,10 @@ make build
 
 # Run unit and integration tests across all 3 languages
 make test
+
+# Carbon interpreter unit tests, plain and under ASan + UBSan
+make -C carbon test-unit
+make -C carbon sanitize
 
 # Start the full polyglot stack
 make run

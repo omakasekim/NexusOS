@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"time"
 
@@ -29,6 +31,7 @@ type AppState struct {
 var state AppState
 
 func main() {
+	host := flag.String("host", "127.0.0.1", "Interface to listen on (use 0.0.0.0 to expose the gateway, which runs submitted Carbon code, to the network)")
 	port := flag.Int("port", 8080, "HTTP port for Nexus Gateway")
 	rustAddr := flag.String("rust", "127.0.0.1:9091", "Rust daemon TCP address")
 	kernelAddr := flag.String("kernel", "127.0.0.1:9092", "Rust Microkernel TCP address")
@@ -81,7 +84,7 @@ func main() {
 	log.Printf("Rust Compute:   %s", *rustAddr)
 	log.Printf("Rust Microkernel: %s", *kernelAddr)
 	log.Printf("Carbon Runner:  %s", state.CarbonRunner.BinaryPath)
-	log.Printf("Listening on:   http://localhost:%d", *port)
+	log.Printf("Listening on:   http://%s", net.JoinHostPort(*host, strconv.Itoa(*port)))
 	log.Printf("==========================================================")
 
 	// Route registrations
@@ -101,7 +104,7 @@ func main() {
 	http.Handle("/", fs)
 
 	server := &http.Server{
-		Addr:         fmt.Sprintf(":%d", *port),
+		Addr:         net.JoinHostPort(*host, strconv.Itoa(*port)),
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 60 * time.Second,
 	}

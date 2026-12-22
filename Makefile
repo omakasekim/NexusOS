@@ -28,6 +28,7 @@ go:
 
 test: build
 	@echo "===> Running Carbon Tests..."
+	@$(MAKE) -C carbon test-unit
 	@./carbon/bin/carbon-runner$(EXE) --file carbon/kernels/matrix_transform.carbon --run RunMatrixBenchmark --arg 1000
 	@echo "===> Running Rust Core Tests..."
 	@cd rust-core && cargo test

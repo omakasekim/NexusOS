@@ -10,7 +10,7 @@ int main(int argc, char* argv[]) {
     std::string functionToRun = "";
     std::vector<CarbonValue> args;
     bool dumpAST = false;
-    bool jsonOutput = true;
+    uint64_t maxSteps = 0;
     bool serverMode = false;
 
     for (int i = 1; i < argc; ++i) {
@@ -21,6 +21,13 @@ int main(int argc, char* argv[]) {
             functionToRun = argv[++i];
         } else if (arg == "--ast") {
             dumpAST = true;
+        } else if (arg == "--max-steps" && i + 1 < argc) {
+            try {
+                maxSteps = std::stoull(argv[++i]);
+            } catch (...) {
+                std::cout << "{\"success\":false,\"error\":\"--max-steps expects a non-negative integer\"}\n";
+                return 1;
+            }
         } else if (arg == "--server") {
             serverMode = true;
         } else if (arg == "--arg" && i + 1 < argc) {
@@ -38,13 +45,13 @@ int main(int argc, char* argv[]) {
     }
 
     if (filePath.empty() && !serverMode) {
-        std::cerr << "Usage: carbon-runner --file <source.carbon> [--run <fn>] [--arg <v>] [--ast] [--server]\n";
+        std::cerr << "Usage: carbon-runner --file <source.carbon> [--run <fn>] [--arg <v>] [--ast] [--max-steps <n>] [--server]\n";
         return 1;
     }
 
     std::ifstream file(filePath);
     if (!file.is_open() && !serverMode) {
-        std::cout << "{\"success\":false,\"error\":\"Cannot open file: " << filePath << "\"}\n";
+        std::cout << "{\"success\":false,\"error\":\"Cannot open file: " << CarbonJsonEscape(filePath) << "\"}\n";
         return 1;
     }
 
@@ -65,27 +72,38 @@ int main(int argc, char* argv[]) {
         }
 
         CarbonInterpreter interpreter(ast);
+        interpreter.SetMaxSteps(maxSteps);
 
         if (!functionToRun.empty()) {
             auto res = interpreter.CallFunction(functionToRun, args);
+            std::string resultJson = "\"\"";
+            if (res.success) {
+                const auto t = res.value.type;
+                if (t == CarbonValue::Type::INT || t == CarbonValue::Type::BOOL ||
+                    (t == CarbonValue::Type::FLOAT && std::isfinite(res.value.fVal))) {
+                    resultJson = res.value.ToString();
+                } else {
+                    resultJson = "\"" + CarbonJsonEscape(res.value.ToString()) + "\"";
+                }
+            }
             std::cout << "{"
                       << "\"success\":" << (res.success ? "true" : "false") << ","
                       << "\"language\":\"Carbon (Google Carbon-Lang Engine)\","
-                      << "\"function\":\"" << functionToRun << "\","
-                      << "\"result\":" << (res.success ? res.value.ToString() : "\"\"") << ","
+                      << "\"function\":\"" << CarbonJsonEscape(functionToRun) << "\","
+                      << "\"result\":" << resultJson << ","
                       << "\"elapsed_ns\":" << res.elapsedNs << ","
                       << "\"steps_executed\":" << res.stepsExecuted << ","
-                      << "\"error\":\"" << res.error << "\""
+                      << "\"error\":\"" << CarbonJsonEscape(res.error) << "\""
                       << "}\n";
             return res.success ? 0 : 2;
         }
 
         // Default: print summary
-        std::cout << "{\"success\":true,\"package\":\"" << (ast.package ? ast.package->name : "none")
+        std::cout << "{\"success\":true,\"package\":\"" << CarbonJsonEscape(ast.package ? ast.package->name : "none")
                   << "\",\"functions_count\":" << ast.functions.size() << "}\n";
 
     } catch (const std::exception& e) {
-        std::cout << "{\"success\":false,\"error\":\"" << e.what() << "\"}\n";
+        std::cout << "{\"success\":false,\"error\":\"" << CarbonJsonEscape(e.what()) << "\"}\n";
         return 1;
     }
 

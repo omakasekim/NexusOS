@@ -2,9 +2,18 @@
 #define CARBON_PARSER_HPP
 
 #include "carbon_lexer.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <sstream>
+
+// Limits that keep hostile or generated source (the gateway runs user
+// snippets) from overflowing the native stack in the parser or interpreter.
+constexpr int kMaxParseNesting = 256;   // nested (), calls and casts while parsing
+constexpr int kMaxBlockNesting = 128;   // nested if/while blocks
+constexpr int kMaxExprDepth = 1000;     // depth of a single expression tree
 
 // Forward declarations of AST Nodes
 class CarbonASTVisitor;
@@ -30,6 +39,29 @@ enum class ASTNodeType {
     CAST_EXPR
 };
 
+inline std::string CarbonJsonEscape(const std::string& in) {
+    std::string out;
+    out.reserve(in.size() + 2);
+    for (unsigned char c : in) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out += static_cast<char>(c);
+                }
+        }
+    }
+    return out;
+}
+
 struct ASTNode {
     virtual ~ASTNode() = default;
     virtual ASTNodeType GetType() const = 0;
@@ -37,7 +69,9 @@ struct ASTNode {
 };
 
 // Expression base node
-struct CarbonExpr : public ASTNode {};
+struct CarbonExpr : public ASTNode {
+    int depth = 1;  // height of this expression tree
+};
 
 struct LiteralExpr : public CarbonExpr {
     std::string value;
@@ -45,11 +79,15 @@ struct LiteralExpr : public CarbonExpr {
     bool isInt;
     bool isBool;
     bool isString;
+    // Numeric value parsed once on first evaluation.
+    mutable bool numericCached = false;
+    mutable int64_t intCache = 0;
+    mutable double floatCache = 0.0;
 
     ASTNodeType GetType() const override { return ASTNodeType::LITERAL_EXPR; }
     std::string ToJSON() const override {
         std::stringstream ss;
-        ss << "{\"type\":\"Literal\",\"val\":\"" << value << "\"}";
+        ss << "{\"type\":\"Literal\",\"val\":\"" << CarbonJsonEscape(value) << "\"}";
         return ss.str();
     }
 };
@@ -65,6 +103,7 @@ struct IdentifierExpr : public CarbonExpr {
 
 struct BinaryExpr : public CarbonExpr {
     std::string op;
+    mutable int opCode = -1;  // resolved from op by the interpreter on first use
     std::shared_ptr<CarbonExpr> left;
     std::shared_ptr<CarbonExpr> right;
 
@@ -338,6 +377,8 @@ public:
 private:
     std::vector<CarbonToken> tokens_;
     size_t pos_;
+    int parseNesting_ = 0;
+    int blockNesting_ = 0;
 
     bool isAtEnd() const {
         return pos_ >= tokens_.size() || tokens_[pos_].type == CarbonTokenType::END_OF_FILE;
@@ -560,6 +601,7 @@ private:
     }
 
     std::shared_ptr<CarbonStmt> parseIf() {
+        NestingGuard guard(blockNesting_, kMaxBlockNesting, "block");
         consume(CarbonTokenType::IF, "Expected 'if'");
         consume(CarbonTokenType::LPAREN, "Expected '('");
         auto cond = parseExpression();
@@ -589,6 +631,7 @@ private:
     }
 
     std::shared_ptr<CarbonStmt> parseWhile() {
+        NestingGuard guard(blockNesting_, kMaxBlockNesting, "block");
         consume(CarbonTokenType::WHILE, "Expected 'while'");
         consume(CarbonTokenType::LPAREN, "Expected '('");
         auto cond = parseExpression();
@@ -608,7 +651,32 @@ private:
     }
 
     // Expression parsing with precedence climbing
+    struct NestingGuard {
+        int& depth;
+        NestingGuard(int& d, int limit, const char* what) : depth(d) {
+            if (++depth > limit) {
+                --depth;
+                throw std::runtime_error(std::string("Maximum ") + what + " nesting depth exceeded");
+            }
+        }
+        ~NestingGuard() { --depth; }
+    };
+
+    static std::shared_ptr<CarbonExpr> makeBinary(const std::string& op, std::shared_ptr<CarbonExpr> left,
+                                                  std::shared_ptr<CarbonExpr> right) {
+        auto bin = std::make_shared<BinaryExpr>();
+        bin->depth = 1 + std::max(left->depth, right->depth);
+        if (bin->depth > kMaxExprDepth) {
+            throw std::runtime_error("Maximum expression depth exceeded (" + std::to_string(kMaxExprDepth) + ")");
+        }
+        bin->op = op;
+        bin->left = std::move(left);
+        bin->right = std::move(right);
+        return bin;
+    }
+
     std::shared_ptr<CarbonExpr> parseExpression() {
+        NestingGuard guard(parseNesting_, kMaxParseNesting, "expression");
         return parseLogicalOr();
     }
 
@@ -617,9 +685,7 @@ private:
         while (match(CarbonTokenType::LOGICAL_OR)) {
             std::string op = previous().text;
             auto right = parseLogicalAnd();
-            auto bin = std::make_shared<BinaryExpr>();
-            bin->op = op; bin->left = expr; bin->right = right;
-            expr = bin;
+            expr = makeBinary(op, expr, right);
         }
         return expr;
     }
@@ -629,9 +695,7 @@ private:
         while (match(CarbonTokenType::LOGICAL_AND)) {
             std::string op = previous().text;
             auto right = parseEquality();
-            auto bin = std::make_shared<BinaryExpr>();
-            bin->op = op; bin->left = expr; bin->right = right;
-            expr = bin;
+            expr = makeBinary(op, expr, right);
         }
         return expr;
     }
@@ -641,9 +705,7 @@ private:
         while (match(CarbonTokenType::EQ) || match(CarbonTokenType::NEQ)) {
             std::string op = previous().text;
             auto right = parseComparison();
-            auto bin = std::make_shared<BinaryExpr>();
-            bin->op = op; bin->left = expr; bin->right = right;
-            expr = bin;
+            expr = makeBinary(op, expr, right);
         }
         return expr;
     }
@@ -654,9 +716,7 @@ private:
                match(CarbonTokenType::GT) || match(CarbonTokenType::GTE)) {
             std::string op = previous().text;
             auto right = parseBitwise();
-            auto bin = std::make_shared<BinaryExpr>();
-            bin->op = op; bin->left = expr; bin->right = right;
-            expr = bin;
+            expr = makeBinary(op, expr, right);
         }
         return expr;
     }
@@ -668,9 +728,7 @@ private:
                match(CarbonTokenType::BIT_SHR)) {
             std::string op = previous().text;
             auto right = parseAdditive();
-            auto bin = std::make_shared<BinaryExpr>();
-            bin->op = op; bin->left = expr; bin->right = right;
-            expr = bin;
+            expr = makeBinary(op, expr, right);
         }
         return expr;
     }
@@ -680,9 +738,7 @@ private:
         while (match(CarbonTokenType::PLUS) || match(CarbonTokenType::MINUS)) {
             std::string op = previous().text;
             auto right = parseMultiplicative();
-            auto bin = std::make_shared<BinaryExpr>();
-            bin->op = op; bin->left = expr; bin->right = right;
-            expr = bin;
+            expr = makeBinary(op, expr, right);
         }
         return expr;
     }
@@ -692,9 +748,7 @@ private:
         while (match(CarbonTokenType::STAR) || match(CarbonTokenType::SLASH) || match(CarbonTokenType::PERCENT)) {
             std::string op = previous().text;
             auto right = parseCast();
-            auto bin = std::make_shared<BinaryExpr>();
-            bin->op = op; bin->left = expr; bin->right = right;
-            expr = bin;
+            expr = makeBinary(op, expr, right);
         }
         return expr;
     }
@@ -704,6 +758,8 @@ private:
         while (match(CarbonTokenType::AS)) {
             std::string targetType = advance().text;
             auto cast = std::make_shared<CastExpr>();
+            cast->depth = expr->depth + 1;
+            if (cast->depth > kMaxExprDepth) throw std::runtime_error("Maximum expression depth exceeded");
             cast->expr = expr;
             cast->targetType = targetType;
             expr = cast;
@@ -750,6 +806,7 @@ private:
                 if (!check(CarbonTokenType::RPAREN)) consume(CarbonTokenType::COMMA, "Expected ','");
             }
             consume(CarbonTokenType::RPAREN, "Expected ')'");
+            for (const auto& a : cppCall->args) cppCall->depth = std::max(cppCall->depth, a->depth + 1);
             return cppCall;
         }
 
@@ -764,6 +821,7 @@ private:
                     if (!check(CarbonTokenType::RPAREN)) consume(CarbonTokenType::COMMA, "Expected ','");
                 }
                 consume(CarbonTokenType::RPAREN, "Expected ')'");
+                for (const auto& a : call->args) call->depth = std::max(call->depth, a->depth + 1);
                 return call;
             }
             auto id = std::make_shared<IdentifierExpr>();

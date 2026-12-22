@@ -1,18 +1,46 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
+)
+
+const (
+	// DefaultCarbonTimeout bounds every carbon-runner invocation so a runaway
+	// kernel cannot pin a gateway request (and a CPU) forever.
+	DefaultCarbonTimeout = 30 * time.Second
+	// DefaultCustomMaxSteps caps interpreter steps for user-submitted snippets
+	// (/api/carbon/custom). The bundled kernels at benchmark sizes stay well below it.
+	DefaultCustomMaxSteps uint64 = 50_000_000
 )
 
 type CarbonRunner struct {
-	BinaryPath string
-	KernelsDir string
+	BinaryPath     string
+	KernelsDir     string
+	Timeout        time.Duration // 0 = DefaultCarbonTimeout
+	CustomMaxSteps uint64        // 0 = DefaultCustomMaxSteps
+}
+
+func (cr *CarbonRunner) runBinary(args ...string) ([]byte, error) {
+	timeout := cr.Timeout
+	if timeout <= 0 {
+		timeout = DefaultCarbonTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, cr.BinaryPath, args...).CombinedOutput()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return out, fmt.Errorf("carbon-runner timed out after %s", timeout)
+	}
+	return out, err
 }
 
 type CarbonExecResult struct {
@@ -89,8 +117,7 @@ func (cr *CarbonRunner) GetAST(filename string) (*CarbonASTResult, error) {
 	cleanName := filepath.Base(filename)
 	path := filepath.Join(cr.KernelsDir, cleanName)
 
-	cmd := exec.Command(cr.BinaryPath, "--file", path, "--ast")
-	output, err := cmd.CombinedOutput()
+	output, err := cr.runBinary("--file", path, "--ast")
 	if err != nil {
 		return nil, fmt.Errorf("carbon-runner failed: %w (output: %s)", err, string(output))
 	}
@@ -112,8 +139,7 @@ func (cr *CarbonRunner) RunFunction(filename, fnName string, arg string) (*Carbo
 		args = append(args, "--arg", arg)
 	}
 
-	cmd := exec.Command(cr.BinaryPath, args...)
-	output, err := cmd.CombinedOutput()
+	output, err := cr.runBinary(args...)
 	if err != nil {
 		return nil, fmt.Errorf("carbon-runner execution failed: %w (output: %s)", err, string(output))
 	}
@@ -139,21 +165,23 @@ func (cr *CarbonRunner) RunCustomSource(source, fnName, arg string) (*CarbonExec
 	tmpFile.Close()
 
 	// 1. Get AST
-	astCmd := exec.Command(cr.BinaryPath, "--file", tmpFile.Name(), "--ast")
-	astOut, err := astCmd.CombinedOutput()
+	astOut, err := cr.runBinary("--file", tmpFile.Name(), "--ast")
 	var astRes CarbonASTResult
 	if err == nil {
 		_ = json.Unmarshal(astOut, &astRes)
 	}
 
 	// 2. Run function
-	args := []string{"--file", tmpFile.Name(), "--run", fnName}
+	maxSteps := cr.CustomMaxSteps
+	if maxSteps == 0 {
+		maxSteps = DefaultCustomMaxSteps
+	}
+	args := []string{"--file", tmpFile.Name(), "--run", fnName, "--max-steps", fmt.Sprint(maxSteps)}
 	if arg != "" {
 		args = append(args, "--arg", arg)
 	}
 
-	runCmd := exec.Command(cr.BinaryPath, args...)
-	runOut, err := runCmd.CombinedOutput()
+	runOut, err := cr.runBinary(args...)
 	if err != nil {
 		return nil, &astRes, fmt.Errorf("carbon execution failed: %w (output: %s)", err, string(runOut))
 	}

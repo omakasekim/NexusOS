@@ -83,8 +83,6 @@ public:
             if (isAtEnd()) break;
 
             char c = peek();
-            int startCol = col_;
-            int startLine = line_;
 
             if (std::isalpha(c) || c == '_') {
                 tokens.push_back(lexIdentifierOrKeyword());
