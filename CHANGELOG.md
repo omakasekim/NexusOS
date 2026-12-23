@@ -1,5 +1,28 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Driver kernels did not run**: the interpreter knew none of the `Carbon_*` hardware functions, and `vga_framebuffer.carbon` did not even parse. All four now run against a simulated port bus and text screen, with tests. `DriverSelfTest` returned "passed" without looking at the received byte, and `CalibrateTimerFrequency` overflowed the 16-bit divisor below 19 Hz.
+- **Wrong interpreter results**: `i32 + i64` wrapped to 32 bits, a shift took the type of its right operand, `i8`/`i16`/`u8`/`u16` were not narrowed, `f32` was not rounded, any two strings were equal, `u64` compared wrongly with negative numbers, variables in inner blocks overwrote outer ones, results were cut to 6 decimals.
+- **Accepted by mistake**: assignment to `let`, parameters and undeclared names, reading variables without a value, missing or extra arguments, unknown types, unknown characters and top-level text, unterminated strings and comments, duplicate functions. `--arg 12abc` was 12 and `--arg 1e5` was 1. A directory as `--file` was a successful empty program.
+- **Gateway**: the benchmark crashed with a nil dereference when the Rust daemon was down. Error bodies were often invalid JSON. Snippets returning `bool`, `String` or a large `u64` failed or lost digits. The telemetry stream ended after 60 s. Kernel answers over 64 KB were lost. The shell reported success for refused commands.
+- **Kernel simulation**: `SYS_KILL abc` killed process 999, `SYS_WRITE` kept only the first word, CPU time was a tenth of the real quantum. Processes, files, drivers and request lines are bounded.
+
+### Security
+- Any website could run Carbon code through a visitor's gateway: every response allowed all origins and request bodies were accepted with any content type. CORS headers are gone, `POST` needs `application/json`, foreign `Host` headers are refused on loopback, bodies are limited to 1 MiB and benchmark sizes are capped.
+
+### Changed
+- The telemetry risk score is really computed by the Carbon kernel. Before, Go computed it and the page said Rust and Carbon had.
+- Invented boot messages, memory figures and "online" labels are gone. Values are measured, derived from the simulation, or labelled as simulated.
+- README, page and help describe the project as the simulation it is. The section claiming `.zip()` is faster was wrong and is replaced by what the compiler does.
+- `LockFreeRingBuffer` is now `TelemetryRingBuffer`: it was never shared between threads.
+- `carbon-runner --server`, which did nothing, is removed. The page no longer loads fonts from Google.
+
+### Added
+- Carbon: unary `-` and `!`, `and`/`or`/`not`, `else if`, `0x`/`0b`/`_`/exponent literals, character literals, escape sequences, the full `u64` range.
+- Shell commands `write`, `rm` and `reap`, CPU time in `ps`. Benchmarks report the fastest language and whether the results match.
+
 ## [0.3.0] - 2026-12-22
 
 ### Fixed

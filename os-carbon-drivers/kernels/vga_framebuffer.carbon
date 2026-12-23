@@ -35,7 +35,7 @@ fn DrawStatusLine(columns: i32, statusByte: i32) -> i32 {
 // Driver health probe
 fn ProbeDevice(portBase: i32) -> i32 {
   var status: u8 = Cpp.Carbon_Inb(portBase as u16);
-  if ((status as i32) != 0) {
+  if ((status as i32) != 255) { // 255: nothing answers on this port
     return 1; // Online
   }
   return 0;

@@ -42,9 +42,12 @@ fn TransmitByte(basePort: i32, byteVal: i32) -> i32 {
 
 // Driver health check
 fn DriverSelfTest(basePort: i32) -> i32 {
-  // Loopback test
+  // Loopback mode: the byte that is sent must come back
   Cpp.Carbon_Outb((basePort + 4) as u16, 30);
   Cpp.Carbon_Outb(basePort as u16, 174);
   var received: u8 = Cpp.Carbon_Inb(basePort as u16);
-  return 1;
+  if ((received as i32) == 174) {
+    return 1; // Passed
+  }
+  return 0;
 }

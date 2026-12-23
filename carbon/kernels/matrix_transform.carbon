@@ -4,14 +4,14 @@ package Polyglot.Kernels api;
 
 import Cpp library "polyglot_bridge.h";
 
-// Computes 4D vector dot product with zero-cost memory layout
+// Computes 4D vector dot product
 fn VectorDotProduct(v1_0: f64, v1_1: f64, v1_2: f64, v1_3: f64,
                      v2_0: f64, v2_1: f64, v2_2: f64, v2_3: f64) -> f64 {
   var dot: f64 = (v1_0 * v2_0) + (v1_1 * v2_1) + (v1_2 * v2_2) + (v1_3 * v2_3);
   return dot;
 }
 
-// Zip-accelerated vector equation calling zero-overhead C++ SIMD inner product
+// The same dot product through a C++ bridge function
 fn ZipVectorDotProduct(a0: f64, a1: f64, a2: f64, a3: f64,
                        b0: f64, b1: f64, b2: f64, b3: f64) -> f64 {
   return Cpp.Cpp_ZipInnerProduct4D(a0, a1, a2, a3, b0, b1, b2, b3);
@@ -19,7 +19,7 @@ fn ZipVectorDotProduct(a0: f64, a1: f64, a2: f64, a3: f64,
 
 // 4D Vector magnitude using seamless C++ interop bridge
 fn VectorMagnitude4D(x: f64, y: f64, z: f64, w: f64) -> f64 {
-  // Direct zero-overhead call to C++ math library via Carbon bridge
+  // Calls the C++ bridge function
   return Cpp.Cpp_VectorNorm4D(x, y, z, w);
 }
 

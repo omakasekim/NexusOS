@@ -8,9 +8,6 @@ Set-Location $ScriptDir
 
 Write-Host "=================================================================" -ForegroundColor Cyan
 Write-Host "  [LAUNCH] LAUNCHING NEXUSOS OPERATING SYSTEM (Windows Native)" -ForegroundColor Cyan
-Write-Host "  Ring 0: Rust Microkernel" -ForegroundColor Yellow
-Write-Host "  Ring 1: Google Carbon Device Drivers" -ForegroundColor Blue
-Write-Host "  Ring 3: Go Userspace Init (PID 1) & Concurrency Gateway" -ForegroundColor Cyan
 Write-Host "=================================================================" -ForegroundColor Cyan
 
 # 1. Build Carbon Runner if missing
@@ -57,7 +54,7 @@ if (-not (Test-Path $GoBin)) {
 Write-Host "[OK] All OS binaries ready!" -ForegroundColor Green
 
 # 5. Boot Rust Microkernel (Ring 0)
-Write-Host "[KERNEL]  Booting Rust Microkernel on 127.0.0.1:9092..." -ForegroundColor Yellow
+Write-Host "[KERNEL]  Starting the Rust kernel simulation on 127.0.0.1:9092..." -ForegroundColor Yellow
 $KernelProcess = Start-Process -FilePath $KernelBin -PassThru -NoNewWindow
 Start-Sleep -Milliseconds 500
 
@@ -72,7 +69,7 @@ Start-Job -ScriptBlock {
     Start-Process "http://localhost:8080"
 } | Out-Null
 
-Write-Host "[GO] Starting Go Userspace Init (PID 1) on http://localhost:8080..." -ForegroundColor Cyan
+Write-Host "[GO] Starting the Go gateway on http://localhost:8080..." -ForegroundColor Cyan
 Write-Host "[LIVE] Web Desktop & Terminal: http://localhost:8080" -ForegroundColor Green
 Write-Host "-> Press Ctrl+C to halt the operating system." -ForegroundColor White
 Write-Host "=================================================================" -ForegroundColor Cyan

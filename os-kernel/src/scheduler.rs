@@ -2,6 +2,12 @@
 // NexusOS Task Scheduler & Process Control Block (PCB) in Rust
 use std::time::Instant;
 
+/// Upper bound on process table entries, zombies included.
+pub const MAX_PROCESSES: usize = 256;
+/// Timer ticks per scheduling quantum, and the length of one tick (100 Hz).
+pub const TICKS_PER_QUANTUM: u64 = 10;
+pub const TICK_NS: u64 = 10_000_000;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProcessState {
     Running,
@@ -57,16 +63,23 @@ impl TaskScheduler {
         };
 
         // Bootstrap Core Kernel Processes
-        scheduler.spawn("[kernel_idle]", 0, 0, 1024, 0);       // PID 0: Rust Microkernel Core (Ring 0)
-        scheduler.spawn("nexus_init", 1, 0, 16384, 3);          // PID 1: Go Userspace Init (Ring 3)
-        scheduler.spawn("carbon_driver_bus", 2, 0, 4096, 1);    // PID 2: Google Carbon Driver Bus (Ring 1)
-        scheduler.spawn("vfs_daemon", 3, 0, 2048, 0);          // PID 3: Virtual File System Daemon
-        scheduler.spawn("kswapd0", 4, 0, 1024, 0);             // PID 4: Memory Page Reclaim
+        scheduler.spawn("[kernel_idle]", 0, 0, 1024, 0); // PID 0: Rust Microkernel Core (Ring 0)
+        scheduler.spawn("nexus_init", 1, 0, 16384, 3); // PID 1: Go Userspace Init (Ring 3)
+        scheduler.spawn("carbon_driver_bus", 2, 0, 4096, 1); // PID 2: Google Carbon Driver Bus (Ring 1)
+        scheduler.spawn("vfs_daemon", 3, 0, 2048, 0); // PID 3: Virtual File System Daemon
+        scheduler.spawn("kswapd0", 4, 0, 1024, 0); // PID 4: Memory Page Reclaim
 
         scheduler
     }
 
-    pub fn spawn(&mut self, name: &str, priority: u8, ppid: usize, mem_kb: usize, ring: u8) -> usize {
+    pub fn spawn(
+        &mut self,
+        name: &str,
+        priority: u8,
+        ppid: usize,
+        mem_kb: usize,
+        ring: u8,
+    ) -> usize {
         let pid = self.next_pid;
         self.next_pid += 1;
 
@@ -74,7 +87,11 @@ impl TaskScheduler {
             pid,
             ppid,
             name: name.to_string(),
-            state: if pid == 0 { ProcessState::Running } else { ProcessState::Ready },
+            state: if pid == 0 {
+                ProcessState::Running
+            } else {
+                ProcessState::Ready
+            },
             priority,
             memory_kb: mem_kb,
             cpu_time_ns: 0,
@@ -92,7 +109,11 @@ impl TaskScheduler {
             return false;
         }
 
-        if let Some(pos) = self.processes.iter().position(|p| p.pid == pid) {
+        if let Some(pos) = self
+            .processes
+            .iter()
+            .position(|p| p.pid == pid && p.state != ProcessState::Zombie)
+        {
             self.processes[pos].state = ProcessState::Zombie;
             return true;
         }
@@ -114,11 +135,11 @@ impl TaskScheduler {
         self.context_switches += 1;
         let prev_pid = self.current_pid;
 
-        // Demote the currently running task back to Ready and account one quantum (10 ms).
+        // Demote the currently running task back to Ready and account one quantum.
         if let Some(prev) = self.processes.iter_mut().find(|p| p.pid == prev_pid) {
             if prev.state == ProcessState::Running {
                 prev.state = ProcessState::Ready;
-                prev.cpu_time_ns += 10_000_000;
+                prev.cpu_time_ns += TICKS_PER_QUANTUM * TICK_NS;
             }
         }
 
@@ -127,7 +148,11 @@ impl TaskScheduler {
             .processes
             .iter()
             .position(|p| p.pid > prev_pid && p.state == ProcessState::Ready)
-            .or_else(|| self.processes.iter().position(|p| p.state == ProcessState::Ready))
+            .or_else(|| {
+                self.processes
+                    .iter()
+                    .position(|p| p.state == ProcessState::Ready)
+            })
             .unwrap_or(0);
 
         self.current_pid = self.processes[next_idx].pid;

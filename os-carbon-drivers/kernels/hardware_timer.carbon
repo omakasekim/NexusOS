@@ -7,6 +7,9 @@ import Cpp library "carbon_hardware_bridge.h";
 // Calibrates timer ticks with hardware clock
 fn CalibrateTimerFrequency(targetHz: i32) -> i32 {
   var baseClock: i32 = 1193180; // 1.19318 MHz PIT input oscillator
+  if (targetHz < 19) {
+    return 0; // The divisor register has 16 bits: 1193180 / 65535 = 18.2 Hz
+  }
   var divisor: i32 = baseClock / targetHz;
 
   // Send control word to PIT register 0x43

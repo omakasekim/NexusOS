@@ -3,17 +3,39 @@
 
 #include "carbon_parser.hpp"
 #include "../include/polyglot_bridge.h"
+#include "../../os-carbon-drivers/include/carbon_hardware_bridge.h"
 #include <unordered_map>
 #include <iostream>
-#include <functional>
 #include <chrono>
 #include <climits>
+#include <cstdlib>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 
-// Integer width/signedness carried by INT values. Untyped integer literals are
-// I64 and adopt the width of the typed operand they are combined with.
-enum class CarbonIntKind : uint8_t { I64, I32, U32, U64 };
+// Integer width/signedness carried by INT values. LIT is an integer literal
+// without a type: 64-bit signed, adopting the type of the operand it meets.
+enum class CarbonIntKind : uint8_t { LIT, I8, I16, I32, I64, U8, U16, U32, U64 };
+
+inline bool CarbonIsSigned(CarbonIntKind k) { return k <= CarbonIntKind::I64; }
+inline int CarbonBitWidth(CarbonIntKind k) {
+    switch (k) {
+        case CarbonIntKind::I8: case CarbonIntKind::U8: return 8;
+        case CarbonIntKind::I16: case CarbonIntKind::U16: return 16;
+        case CarbonIntKind::I32: case CarbonIntKind::U32: return 32;
+        default: return 64;
+    }
+}
+
+// Shortest decimal text that reads back as exactly the same double.
+inline std::string CarbonFloatText(double v) {
+    char buf[64];
+    for (int precision = 15; precision <= 17; ++precision) {
+        snprintf(buf, sizeof(buf), "%.*g", precision, v);
+        if (std::strtod(buf, nullptr) == v) break;
+    }
+    return buf;
+}
 
 struct CarbonValue {
     enum class Type { NIL, BOOL, INT, FLOAT, STRING };
@@ -22,7 +44,7 @@ struct CarbonValue {
     int64_t iVal = 0;
     double fVal = 0.0;
     std::string sVal = "";
-    CarbonIntKind intKind = CarbonIntKind::I64;
+    CarbonIntKind intKind = CarbonIntKind::LIT;
 
     static CarbonValue FromInt(int64_t v) { CarbonValue cv; cv.type = Type::INT; cv.iVal = v; cv.fVal = static_cast<double>(v); return cv; }
     // Two's-complement wrap of bits into the given width (no signed overflow UB).
@@ -31,6 +53,10 @@ struct CarbonValue {
         cv.type = Type::INT;
         cv.intKind = kind;
         switch (kind) {
+            case CarbonIntKind::I8: cv.iVal = static_cast<int8_t>(static_cast<uint8_t>(bits)); break;
+            case CarbonIntKind::I16: cv.iVal = static_cast<int16_t>(static_cast<uint16_t>(bits)); break;
+            case CarbonIntKind::U8: cv.iVal = static_cast<int64_t>(bits & 0xFFULL); break;
+            case CarbonIntKind::U16: cv.iVal = static_cast<int64_t>(bits & 0xFFFFULL); break;
             case CarbonIntKind::I32: cv.iVal = static_cast<int32_t>(static_cast<uint32_t>(bits)); break;
             case CarbonIntKind::U32: cv.iVal = static_cast<int64_t>(bits & 0xFFFFFFFFULL); break;
             default: cv.iVal = static_cast<int64_t>(bits); break;
@@ -67,9 +93,7 @@ struct CarbonValue {
 
     std::string ToString() const {
         if (type == Type::FLOAT) {
-            char buf[64];
-            snprintf(buf, sizeof(buf), "%.6f", fVal);
-            return std::string(buf);
+            return CarbonFloatText(fVal);
         }
         if (type == Type::INT) {
             if (intKind == CarbonIntKind::U64) return std::to_string(static_cast<uint64_t>(iVal));
@@ -89,89 +113,99 @@ struct ExecutionResult {
     uint64_t stepsExecuted;
 };
 
-inline bool CarbonIntKindFromType(const std::string& t, CarbonIntKind& kind) {
-    if (t == "i32" || t == "i16" || t == "i8") { kind = CarbonIntKind::I32; return true; }
-    if (t == "u32" || t == "u16" || t == "u8") { kind = CarbonIntKind::U32; return true; }
-    if (t == "i64" || t == "Int") { kind = CarbonIntKind::I64; return true; }
-    if (t == "u64" || t == "UInt") { kind = CarbonIntKind::U64; return true; }
-    return false;
+// Types the interpreter knows. Integer entries mirror CarbonIntKind.
+enum CarbonTypeId : int { CT_VOID, CT_AUTO, CT_BOOL, CT_STRING, CT_F32, CT_F64, CT_UNSUPPORTED, CT_INT_BASE };
+
+inline int CarbonResolveType(const std::string& t) {
+    static const std::unordered_map<std::string, int> table = [] {
+        const auto intId = [](CarbonIntKind k) { return CT_INT_BASE + static_cast<int>(k); };
+        return std::unordered_map<std::string, int>{
+            {"", CT_VOID}, {"void", CT_VOID}, {"auto", CT_AUTO}, {"bool", CT_BOOL}, {"String", CT_STRING},
+            {"f32", CT_F32}, {"f64", CT_F64},
+            {"i8", intId(CarbonIntKind::I8)}, {"i16", intId(CarbonIntKind::I16)}, {"i32", intId(CarbonIntKind::I32)},
+            {"i64", intId(CarbonIntKind::I64)}, {"Int", intId(CarbonIntKind::I64)},
+            {"u8", intId(CarbonIntKind::U8)}, {"u16", intId(CarbonIntKind::U16)}, {"u32", intId(CarbonIntKind::U32)},
+            {"u64", intId(CarbonIntKind::U64)}, {"UInt", intId(CarbonIntKind::U64)}};
+    }();
+    const auto it = table.find(t);
+    return it == table.end() ? static_cast<int>(CT_UNSUPPORTED) : it->second;
 }
 
 // Converts a value to a declared Carbon type (parameter, variable, return
-// type or `as` cast). Unknown types pass the value through unchanged.
-inline CarbonValue CarbonCoerceToType(const CarbonValue& v, const std::string& typeName) {
-    if (typeName.empty() || typeName == "void" || typeName == "auto") return v;
-    if (typeName == "f64" || typeName == "f32") {
-        if (v.type == CarbonValue::Type::INT || v.type == CarbonValue::Type::FLOAT || v.type == CarbonValue::Type::BOOL)
-            return CarbonValue::FromFloat(v.AsNumber());
-        return v;
+// type or `as` cast); throws when there is no such conversion.
+inline CarbonValue CarbonCoerceToType(const CarbonValue& v, int typeId, const std::string& typeName) {
+    if (typeId == CT_VOID) return v;
+    if (typeId == CT_UNSUPPORTED) throw std::runtime_error("Unsupported type '" + typeName + "'");
+    if (v.type == CarbonValue::Type::NIL) throw std::runtime_error("Expected a value of type " + typeName + ", got none");
+    const bool isString = v.type == CarbonValue::Type::STRING;
+    if (typeId == CT_AUTO) {
+        // A bare literal has to settle on a type once it is stored.
+        return v.type == CarbonValue::Type::INT && v.intKind == CarbonIntKind::LIT
+                   ? CarbonValue::FromIntBits(static_cast<uint64_t>(v.iVal), CarbonIntKind::I64) : v;
     }
-    if (typeName == "bool") {
-        if (v.type == CarbonValue::Type::STRING || v.type == CarbonValue::Type::NIL) return v;
-        return CarbonValue::FromBool(v.Truthy());
+    if (isString != (typeId == CT_STRING)) {
+        throw std::runtime_error(isString ? "Cannot convert a String to " + typeName : "Cannot convert a number or bool to String");
     }
-    CarbonIntKind kind;
-    if (!CarbonIntKindFromType(typeName, kind)) return v;
+    if (isString) return v;
+    if (typeId == CT_F64) return CarbonValue::FromFloat(v.AsNumber());
+    if (typeId == CT_F32) {
+        const double d = v.AsNumber();
+        // Finite doubles above the f32 range become infinite, as in IEEE 754.
+        if (std::isfinite(d) && std::fabs(d) > 3.4028235677973366e38) {
+            return CarbonValue::FromFloat(std::copysign(HUGE_VAL, d));
+        }
+        return CarbonValue::FromFloat(static_cast<double>(static_cast<float>(d)));
+    }
+    if (typeId == CT_BOOL) return CarbonValue::FromBool(v.Truthy());
+    const auto kind = static_cast<CarbonIntKind>(typeId - CT_INT_BASE);
     if (v.type == CarbonValue::Type::INT) return CarbonValue::FromIntBits(static_cast<uint64_t>(v.iVal), kind);
     if (v.type == CarbonValue::Type::BOOL) return CarbonValue::FromIntBits(v.bVal ? 1 : 0, kind);
-    if (v.type == CarbonValue::Type::FLOAT) {
-        double d = std::trunc(v.fVal);
-        bool unsignedTarget = (kind == CarbonIntKind::U32 || kind == CarbonIntKind::U64);
-        if (!std::isfinite(d) || d < (unsignedTarget ? 0.0 : -9223372036854775808.0) ||
-            d >= (unsignedTarget ? 18446744073709551616.0 : 9223372036854775808.0)) {
-            throw std::runtime_error("Float value out of range for conversion to " + typeName);
-        }
-        uint64_t bits = unsignedTarget ? static_cast<uint64_t>(d)
-                                       : static_cast<uint64_t>(static_cast<int64_t>(d));
-        return CarbonValue::FromIntBits(bits, kind);
+    const double d = std::trunc(v.fVal);
+    const bool unsignedTarget = !CarbonIsSigned(kind);
+    if (!std::isfinite(d) || d < (unsignedTarget ? 0.0 : -9223372036854775808.0) ||
+        d >= (unsignedTarget ? 18446744073709551616.0 : 9223372036854775808.0)) {
+        throw std::runtime_error("Float value out of range for conversion to " + typeName);
     }
-    return v;
+    return CarbonValue::FromIntBits(unsignedTarget ? static_cast<uint64_t>(d)
+                                                   : static_cast<uint64_t>(static_cast<int64_t>(d)), kind);
 }
 
+// One block scope. Names and types point into the AST, which outlives it.
 class CarbonEnvironment {
 public:
-    explicit CarbonEnvironment(std::shared_ptr<CarbonEnvironment> parent = nullptr)
-        : parent_(std::move(parent)) {}
+    struct Slot {
+        const std::string* name;
+        const std::string* typeName;
+        int typeId;
+        bool isMutable;
+        CarbonValue value;
+    };
 
-    // Assigns to an existing variable, keeping its declared width: an INT
-    // variable stays INT of the same kind, a FLOAT variable stays FLOAT.
-    void Set(const std::string& name, const CarbonValue& val) {
-        CarbonValue* slot = Lookup(name);
-        if (!slot) {
-            values_[name] = val;
-            return;
+    explicit CarbonEnvironment(CarbonEnvironment* parent = nullptr) : parent_(parent) {}
+
+    void Define(const std::string& name, const std::string& typeName, int typeId, bool isMutable, CarbonValue value) {
+        for (const Slot& s : slots_) {
+            if (*s.name == name) throw std::runtime_error("Variable '" + name + "' is already declared in this scope");
         }
-        if (slot->type == CarbonValue::Type::INT && val.type == CarbonValue::Type::INT) {
-            *slot = CarbonValue::FromIntBits(static_cast<uint64_t>(val.iVal), slot->intKind);
-        } else if (slot->type == CarbonValue::Type::FLOAT && val.type == CarbonValue::Type::INT) {
-            *slot = CarbonValue::FromFloat(val.AsNumber());
-        } else {
-            *slot = val;
+        slots_.push_back({&name, &typeName, typeId, isMutable, std::move(value)});
+    }
+
+    // The innermost variable of that name; throws when there is none.
+    // The reference is valid until the next Define.
+    Slot& Find(const std::string& name) {
+        for (CarbonEnvironment* env = this; env; env = env->parent_) {
+            for (Slot& s : env->slots_) {
+                if (*s.name == name) return s;
+            }
         }
+        throw std::runtime_error("Undefined variable '" + name + "'");
     }
 
-    void Define(const std::string& name, CarbonValue val) {
-        values_[name] = std::move(val);
-    }
-
-    bool Get(const std::string& name, CarbonValue& out) const {
-        const CarbonValue* v = const_cast<CarbonEnvironment*>(this)->Lookup(name);
-        if (!v) return false;
-        out = *v;
-        return true;
-    }
-
-    CarbonValue* Lookup(const std::string& name) {
-        for (CarbonEnvironment* env = this; env; env = env->parent_.get()) {
-            auto it = env->values_.find(name);
-            if (it != env->values_.end()) return &it->second;
-        }
-        return nullptr;
-    }
+    void Clear() { slots_.clear(); }
 
 private:
-    std::unordered_map<std::string, CarbonValue> values_;
-    std::shared_ptr<CarbonEnvironment> parent_;
+    std::vector<Slot> slots_;
+    CarbonEnvironment* parent_;
 };
 
 class CarbonInterpreter {
@@ -182,7 +216,9 @@ public:
     explicit CarbonInterpreter(CarbonSourceFile ast)
         : ast_(std::move(ast)) {
         for (const auto& fn : ast_.functions) {
-            functions_[fn->name] = fn;
+            if (!functions_.emplace(fn->name, fn).second) {
+                throw std::runtime_error("Function '" + fn->name + "' is defined twice");
+            }
         }
     }
 
@@ -242,19 +278,32 @@ private:
         }
     }
 
+    static CarbonValue coerce(const CarbonValue& v, const std::string& typeName, int& typeId) {
+        if (typeId < 0) typeId = CarbonResolveType(typeName);
+        return CarbonCoerceToType(v, typeId, typeName);
+    }
+
+    static void checkArgCount(const std::string& name, size_t want, size_t got) {
+        if (want == got) return;
+        throw std::runtime_error("Function '" + name + "' expects " + std::to_string(want) + " argument" +
+                                 (want == 1 ? "" : "s") + ", got " + std::to_string(got));
+    }
+
     CarbonValue invoke(const FunctionDecl& fn, const std::vector<CarbonValue>& args) {
         DepthGuard guard(callDepth_, kMaxCallDepth, "Maximum call depth exceeded (1000 nested calls)");
-        auto env = std::make_shared<CarbonEnvironment>();
-        for (size_t i = 0; i < fn.params.size() && i < args.size(); ++i) {
-            env->Define(fn.params[i].name, CarbonCoerceToType(args[i], fn.params[i].type));
+        checkArgCount(fn.name, fn.params.size(), args.size());
+        CarbonEnvironment env;
+        for (size_t i = 0; i < args.size(); ++i) {
+            const Parameter& p = fn.params[i];
+            CarbonValue v = coerce(args[i], p.type, p.typeId);
+            env.Define(p.name, p.type, p.typeId, false, std::move(v));
         }
-        CarbonValue result = CarbonValue::Nil();
         bool returned = false;
-        for (const auto& stmt : fn.body) {
-            result = executeStatement(stmt, env, returned);
-            if (returned) break;
-        }
-        return returned ? CarbonCoerceToType(result, fn.returnType) : result;
+        CarbonValue result = executeBlock(fn.body, env, returned);
+        if (fn.returnTypeId < 0) fn.returnTypeId = CarbonResolveType(fn.returnType);
+        if (fn.returnTypeId == CT_VOID) return CarbonValue::Nil();
+        if (!returned) throw std::runtime_error("Function '" + fn.name + "' ended without returning a value");
+        return CarbonCoerceToType(result, fn.returnTypeId, fn.returnType);
     }
 
     static int resolveOp(const std::string& op) {
@@ -267,11 +316,18 @@ private:
         return it == table.end() ? OP_UNKNOWN : it->second;
     }
 
-    static bool isSignedKind(CarbonIntKind k) { return k == CarbonIntKind::I64 || k == CarbonIntKind::I32; }
-    static int bitWidth(CarbonIntKind k) { return (k == CarbonIntKind::I32 || k == CarbonIntKind::U32) ? 32 : 64; }
+    // Literals adopt the other operand's type, a wider type wins over a
+    // narrower one, and at equal width unsigned wins (as in C++).
+    static CarbonIntKind commonKind(CarbonIntKind l, CarbonIntKind r) {
+        if (l == r || r == CarbonIntKind::LIT) return l;
+        if (l == CarbonIntKind::LIT) return r;
+        const int lw = CarbonBitWidth(l), rw = CarbonBitWidth(r);
+        if (lw != rw) return lw > rw ? l : r;
+        return CarbonIsSigned(l) ? r : l;
+    }
 
     static CarbonValue intArith(int op, const CarbonValue& l, const CarbonValue& r) {
-        CarbonIntKind kind = (l.intKind != CarbonIntKind::I64) ? l.intKind : r.intKind;
+        const CarbonIntKind kind = (op == OP_SHL || op == OP_SHR) ? l.intKind : commonKind(l.intKind, r.intKind);
         const uint64_t a = static_cast<uint64_t>(l.iVal);
         const uint64_t b = static_cast<uint64_t>(r.iVal);
         switch (op) {
@@ -287,7 +343,7 @@ private:
                     throw std::runtime_error(op == OP_DIV ? "Division by zero in Carbon expression"
                                                           : "Modulo by zero in Carbon expression");
                 }
-                if (isSignedKind(kind)) {
+                if (CarbonIsSigned(kind)) {
                     const int64_t x = l.iVal, y = r.iVal;
                     if (x == INT64_MIN && y == -1) {
                         return CarbonValue::FromIntBits(op == OP_DIV ? static_cast<uint64_t>(x) : 0, kind);
@@ -298,14 +354,14 @@ private:
             }
             case OP_SHL:
             case OP_SHR: {
-                const int width = bitWidth(kind);
-                if (r.iVal < 0 || r.iVal >= width) {
-                    throw std::runtime_error("Invalid shift count " + std::to_string(r.iVal) + " out of range for " +
+                const int width = CarbonBitWidth(kind);
+                if (r.iVal < 0 || r.iVal >= width) {  // a huge u64 count is negative here
+                    throw std::runtime_error("Invalid shift count " + r.ToString() + " out of range for " +
                                              std::to_string(width) + "-bit integer");
                 }
                 const unsigned n = static_cast<unsigned>(r.iVal);
                 if (op == OP_SHL) return CarbonValue::FromIntBits(a << n, kind);
-                if (isSignedKind(kind)) {
+                if (CarbonIsSigned(kind)) {
                     return CarbonValue::FromIntBits(static_cast<uint64_t>(l.iVal >> n), kind);
                 }
                 return CarbonValue::FromIntBits(a >> n, kind);
@@ -315,13 +371,39 @@ private:
         throw std::runtime_error("Unsupported integer operator");
     }
 
+    static CarbonValue arith(int op, const std::string& opText, const CarbonValue& l, const CarbonValue& r) {
+        const bool lInt = l.type == CarbonValue::Type::INT, rInt = r.type == CarbonValue::Type::INT;
+        if (lInt && rInt) return intArith(op, l, r);
+        if ((!lInt && l.type != CarbonValue::Type::FLOAT) || (!rInt && r.type != CarbonValue::Type::FLOAT)) {
+            throw std::runtime_error("Operator '" + opText + "' requires numeric operands");
+        }
+        const double a = l.AsNumber(), b = r.AsNumber();
+        switch (op) {
+            case OP_ADD: return CarbonValue::FromFloat(a + b);
+            case OP_SUB: return CarbonValue::FromFloat(a - b);
+            case OP_MUL: return CarbonValue::FromFloat(a * b);
+            case OP_DIV:
+                if (b == 0.0) throw std::runtime_error("Division by zero in Carbon expression");
+                return CarbonValue::FromFloat(a / b);
+            default: throw std::runtime_error("Operator '" + opText + "' requires integer operands");
+        }
+    }
+
     static int compareValues(const CarbonValue& l, const CarbonValue& r) {
         if (l.type == CarbonValue::Type::INT && r.type == CarbonValue::Type::INT) {
-            if (l.intKind == CarbonIntKind::U64 || r.intKind == CarbonIntKind::U64) {
-                const uint64_t a = static_cast<uint64_t>(l.iVal), b = static_cast<uint64_t>(r.iVal);
-                return a < b ? -1 : (a > b ? 1 : 0);
-            }
-            return l.iVal < r.iVal ? -1 : (l.iVal > r.iVal ? 1 : 0);
+            const bool lNeg = l.iVal < 0 && l.intKind != CarbonIntKind::U64;
+            const bool rNeg = r.iVal < 0 && r.intKind != CarbonIntKind::U64;
+            if (lNeg != rNeg) return lNeg ? -1 : 1;
+            const uint64_t a = static_cast<uint64_t>(l.iVal), b = static_cast<uint64_t>(r.iVal);
+            return a < b ? -1 : (a > b ? 1 : 0);
+        }
+        if (l.type == CarbonValue::Type::STRING && r.type == CarbonValue::Type::STRING) {
+            const int c = l.sVal.compare(r.sVal);
+            return c < 0 ? -1 : (c > 0 ? 1 : 0);
+        }
+        if (l.type == CarbonValue::Type::STRING || r.type == CarbonValue::Type::STRING ||
+            l.type == CarbonValue::Type::NIL || r.type == CarbonValue::Type::NIL) {
+            throw std::runtime_error("Cannot compare values of these types");
         }
         const double a = l.AsNumber(), b = r.AsNumber();
         if (a < b) return -1;
@@ -330,8 +412,26 @@ private:
         return 2;  // unordered (NaN)
     }
 
+    static void requireValue(const CarbonValue& v, const std::string& name) {
+        if (v.type == CarbonValue::Type::NIL) {
+            throw std::runtime_error("Variable '" + name + "' is used before it has a value");
+        }
+    }
+
+    // Truth value of a condition or logical operand.
+    static bool truth(const CarbonValue& v) {
+        if (v.type == CarbonValue::Type::STRING || v.type == CarbonValue::Type::NIL) {
+            throw std::runtime_error("A condition must be a bool or a number");
+        }
+        return v.Truthy();
+    }
+
+    bool condition(const std::shared_ptr<CarbonExpr>& expr, CarbonEnvironment& env) {
+        return truth(evaluateExpr(expr, env));
+    }
+
     CarbonValue executeBlock(const std::vector<std::shared_ptr<CarbonStmt>>& stmts,
-                             const std::shared_ptr<CarbonEnvironment>& env, bool& returned) {
+                             CarbonEnvironment& env, bool& returned) {
         for (const auto& s : stmts) {
             CarbonValue r = executeStatement(s, env, returned);
             if (returned) return r;
@@ -340,33 +440,36 @@ private:
     }
 
     CarbonValue executeStatement(const std::shared_ptr<CarbonStmt>& stmt,
-                                 const std::shared_ptr<CarbonEnvironment>& env, bool& returned) {
+                                 CarbonEnvironment& env, bool& returned) {
         countStep();
         DepthGuard nest(evalNesting_, kMaxEvalNesting, "Maximum evaluation nesting depth exceeded");
         switch (stmt->GetType()) {
             case ASTNodeType::VARIABLE_DECL: {
                 auto* decl = static_cast<VariableDeclStmt*>(stmt.get());
-                CarbonValue initVal = decl->init ? evaluateExpr(decl->init, env) : CarbonValue::Nil();
-                if (decl->init) initVal = CarbonCoerceToType(initVal, decl->typeAnnotation);
-                env->Define(decl->name, std::move(initVal));
+                if (decl->typeId < 0) decl->typeId = CarbonResolveType(decl->typeAnnotation);
+                CarbonValue value;  // NIL until the first assignment
+                if (decl->init) {
+                    value = CarbonCoerceToType(evaluateExpr(decl->init, env), decl->typeId, decl->typeAnnotation);
+                } else if (!decl->isVar || decl->typeId == CT_AUTO) {
+                    throw std::runtime_error("Variable '" + decl->name + "' needs an initial value");
+                } else if (decl->typeId == CT_UNSUPPORTED) {
+                    throw std::runtime_error("Unsupported type '" + decl->typeAnnotation + "'");
+                }
+                env.Define(decl->name, decl->typeAnnotation, decl->typeId, decl->isVar, std::move(value));
                 return CarbonValue::Nil();
             }
             case ASTNodeType::ASSIGNMENT: {
                 auto* assign = static_cast<AssignStmt*>(stmt.get());
                 CarbonValue rhs = evaluateExpr(assign->expr, env);
-                if (assign->op == "=") {
-                    env->Set(assign->target, rhs);
-                } else if (assign->op == "+=" || assign->op == "-=") {
-                    CarbonValue cur;
-                    env->Get(assign->target, cur);
-                    const bool add = assign->op == "+=";
-                    if (cur.type == CarbonValue::Type::FLOAT || rhs.type == CarbonValue::Type::FLOAT) {
-                        env->Set(assign->target, CarbonValue::FromFloat(add ? cur.AsNumber() + rhs.AsNumber()
-                                                                            : cur.AsNumber() - rhs.AsNumber()));
-                    } else {
-                        env->Set(assign->target, intArith(add ? OP_ADD : OP_SUB, cur, rhs));
-                    }
+                CarbonEnvironment::Slot& slot = env.Find(assign->target);
+                if (!slot.isMutable) {
+                    throw std::runtime_error("Cannot assign to '" + assign->target + "': it is a parameter or declared with let");
                 }
+                if (assign->op != "=") {
+                    requireValue(slot.value, assign->target);
+                    rhs = arith(assign->op == "+=" ? OP_ADD : OP_SUB, assign->op, slot.value, rhs);
+                }
+                slot.value = CarbonCoerceToType(rhs, slot.typeId, *slot.typeName);
                 return CarbonValue::Nil();
             }
             case ASTNodeType::RETURN_STMT: {
@@ -377,16 +480,17 @@ private:
             }
             case ASTNodeType::IF_STMT: {
                 auto* ifStmt = static_cast<IfStmt*>(stmt.get());
-                if (evaluateExpr(ifStmt->condition, env).Truthy()) {
-                    return executeBlock(ifStmt->thenBranch, env, returned);
-                }
-                return executeBlock(ifStmt->elseBranch, env, returned);
+                const bool taken = condition(ifStmt->condition, env);
+                CarbonEnvironment scope(&env);
+                return executeBlock(taken ? ifStmt->thenBranch : ifStmt->elseBranch, scope, returned);
             }
             case ASTNodeType::WHILE_STMT: {
                 auto* whileStmt = static_cast<WhileStmt*>(stmt.get());
-                while (evaluateExpr(whileStmt->condition, env).Truthy()) {
-                    CarbonValue r = executeBlock(whileStmt->body, env, returned);
+                CarbonEnvironment scope(&env);
+                while (condition(whileStmt->condition, env)) {
+                    CarbonValue r = executeBlock(whileStmt->body, scope, returned);
                     if (returned) return r;
+                    scope.Clear();
                     countStep();
                 }
                 return CarbonValue::Nil();
@@ -401,7 +505,7 @@ private:
         }
     }
 
-    CarbonValue evaluateExpr(const std::shared_ptr<CarbonExpr>& expr, const std::shared_ptr<CarbonEnvironment>& env) {
+    CarbonValue evaluateExpr(const std::shared_ptr<CarbonExpr>& expr, CarbonEnvironment& env) {
         countStep();
         DepthGuard nest(evalNesting_, kMaxEvalNesting, "Maximum evaluation nesting depth exceeded");
         switch (expr->GetType()) {
@@ -409,11 +513,13 @@ private:
                 auto* lit = static_cast<LiteralExpr*>(expr.get());
                 if (lit->isFloat || lit->isInt) {
                     if (!lit->numericCached) {
-                        if (lit->isFloat) lit->floatCache = std::stod(lit->value);
-                        else lit->intCache = std::stoll(lit->value);
+                        if (lit->isFloat) lit->floatCache = std::strtod(lit->value.c_str(), nullptr);
+                        else parseIntLiteral(*lit);
                         lit->numericCached = true;
                     }
-                    return lit->isFloat ? CarbonValue::FromFloat(lit->floatCache) : CarbonValue::FromInt(lit->intCache);
+                    if (lit->isFloat) return CarbonValue::FromFloat(lit->floatCache);
+                    return CarbonValue::FromIntBits(static_cast<uint64_t>(lit->intCache),
+                                                    lit->isU64 ? CarbonIntKind::U64 : CarbonIntKind::LIT);
                 }
                 if (lit->isBool) return CarbonValue::FromBool(lit->value == "true");
                 if (lit->isString) return CarbonValue::FromString(lit->value);
@@ -421,12 +527,21 @@ private:
             }
             case ASTNodeType::IDENTIFIER_EXPR: {
                 auto* id = static_cast<IdentifierExpr*>(expr.get());
-                if (const CarbonValue* v = env->Lookup(id->name)) return *v;
-                throw std::runtime_error("Undefined variable '" + id->name + "'");
+                const CarbonValue& v = env.Find(id->name).value;
+                requireValue(v, id->name);
+                return v;
             }
             case ASTNodeType::CAST_EXPR: {
                 auto* cast = static_cast<CastExpr*>(expr.get());
-                return CarbonCoerceToType(evaluateExpr(cast->expr, env), cast->targetType);
+                return coerce(evaluateExpr(cast->expr, env), cast->targetType, cast->typeId);
+            }
+            case ASTNodeType::UNARY_EXPR: {
+                auto* unary = static_cast<UnaryExpr*>(expr.get());
+                const CarbonValue v = evaluateExpr(unary->operand, env);
+                if (unary->op == '!') return CarbonValue::FromBool(!truth(v));
+                if (v.type == CarbonValue::Type::FLOAT) return CarbonValue::FromFloat(-v.fVal);
+                if (v.type != CarbonValue::Type::INT) throw std::runtime_error("Operator '-' requires a numeric operand");
+                return CarbonValue::FromIntBits(0 - static_cast<uint64_t>(v.iVal), v.intKind);
             }
             case ASTNodeType::BINARY_EXPR: {
                 auto* bin = static_cast<BinaryExpr*>(expr.get());
@@ -437,32 +552,18 @@ private:
                 CarbonValue left = evaluateExpr(bin->left, env);
                 // && and || short-circuit: the right side is only evaluated when needed.
                 if (op == OP_LAND) {
-                    if (!left.Truthy()) return CarbonValue::FromBool(false);
-                    return CarbonValue::FromBool(evaluateExpr(bin->right, env).Truthy());
+                    if (!truth(left)) return CarbonValue::FromBool(false);
+                    return CarbonValue::FromBool(condition(bin->right, env));
                 }
                 if (op == OP_LOR) {
-                    if (left.Truthy()) return CarbonValue::FromBool(true);
-                    return CarbonValue::FromBool(evaluateExpr(bin->right, env).Truthy());
+                    if (truth(left)) return CarbonValue::FromBool(true);
+                    return CarbonValue::FromBool(condition(bin->right, env));
                 }
                 CarbonValue right = evaluateExpr(bin->right, env);
-                const bool anyFloat = left.type == CarbonValue::Type::FLOAT || right.type == CarbonValue::Type::FLOAT;
-
                 switch (op) {
                     case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV:
-                        if (anyFloat) {
-                            const double a = left.AsNumber(), b = right.AsNumber();
-                            if (op == OP_ADD) return CarbonValue::FromFloat(a + b);
-                            if (op == OP_SUB) return CarbonValue::FromFloat(a - b);
-                            if (op == OP_MUL) return CarbonValue::FromFloat(a * b);
-                            if (b == 0.0) throw std::runtime_error("Division by zero in Carbon expression");
-                            return CarbonValue::FromFloat(a / b);
-                        }
-                        return intArith(op, left, right);
                     case OP_MOD: case OP_XOR: case OP_BAND: case OP_BOR: case OP_SHL: case OP_SHR:
-                        if (anyFloat) {
-                            throw std::runtime_error("Operator '" + bin->op + "' requires integer operands");
-                        }
-                        return intArith(op, left, right);
+                        return arith(op, bin->op, left, right);
                     case OP_GT: return CarbonValue::FromBool(compareValues(left, right) == 1);
                     case OP_GE: { int c = compareValues(left, right); return CarbonValue::FromBool(c == 1 || c == 0); }
                     case OP_LT: return CarbonValue::FromBool(compareValues(left, right) == -1);
@@ -495,36 +596,72 @@ private:
                     argVals.push_back(evaluateExpr(a, env));
                 }
 
-                if (cppCall->functionName == "Cpp_GetNanoseconds") {
-                    return CarbonValue::FromInt(Cpp_GetNanoseconds());
-                } else if (cppCall->functionName == "Cpp_VectorNorm4D") {
-                    double x = argVals.size() > 0 ? argVals[0].AsNumber() : 0.0;
-                    double y = argVals.size() > 1 ? argVals[1].AsNumber() : 0.0;
-                    double z = argVals.size() > 2 ? argVals[2].AsNumber() : 0.0;
-                    double w = argVals.size() > 3 ? argVals[3].AsNumber() : 0.0;
-                    return CarbonValue::FromFloat(Cpp_VectorNorm4D(x, y, z, w));
-                } else if (cppCall->functionName == "Cpp_ApplyLowPassFilter") {
-                    double cur = argVals.size() > 0 ? argVals[0].AsNumber() : 0.0;
-                    double prev = argVals.size() > 1 ? argVals[1].AsNumber() : 0.0;
-                    double alpha = argVals.size() > 2 ? argVals[2].AsNumber() : 0.5;
-                    return CarbonValue::FromFloat(Cpp_ApplyLowPassFilter(cur, prev, alpha));
-                } else if (cppCall->functionName == "Cpp_ZipInnerProduct4D") {
-                    double a0 = argVals.size() > 0 ? argVals[0].AsNumber() : 0.0;
-                    double a1 = argVals.size() > 1 ? argVals[1].AsNumber() : 0.0;
-                    double a2 = argVals.size() > 2 ? argVals[2].AsNumber() : 0.0;
-                    double a3 = argVals.size() > 3 ? argVals[3].AsNumber() : 0.0;
-                    double b0 = argVals.size() > 4 ? argVals[4].AsNumber() : 0.0;
-                    double b1 = argVals.size() > 5 ? argVals[5].AsNumber() : 0.0;
-                    double b2 = argVals.size() > 6 ? argVals[6].AsNumber() : 0.0;
-                    double b3 = argVals.size() > 7 ? argVals[7].AsNumber() : 0.0;
-                    return CarbonValue::FromFloat(Cpp_ZipInnerProduct4D(a0, a1, a2, a3, b0, b1, b2, b3));
-                }
-
-                throw std::runtime_error("Unrecognized C++ interop function: " + cppCall->functionName);
+                return callCpp(cppCall->functionName, argVals);
             }
             default:
                 return CarbonValue::Nil();
         }
+    }
+
+    static void parseIntLiteral(LiteralExpr& lit) {
+        errno = 0;
+        if (lit.value[0] == '-') {
+            lit.intCache = std::strtoll(lit.value.c_str(), nullptr, 10);
+        } else {
+            const unsigned long long v = std::strtoull(lit.value.c_str(), nullptr, 10);
+            lit.isU64 = v > static_cast<unsigned long long>(INT64_MAX);
+            lit.intCache = static_cast<int64_t>(v);
+        }
+        if (errno == ERANGE) throw std::runtime_error("Integer literal " + lit.value + " is too large for 64 bits");
+    }
+
+    static CarbonValue fromU64(uint64_t v) { return CarbonValue::FromIntBits(v, CarbonIntKind::U64); }
+
+    // The C++ functions a kernel can reach through `Cpp.`.
+    static CarbonValue callCpp(const std::string& name, const std::vector<CarbonValue>& args) {
+        const auto expect = [&](size_t n) {
+            checkArgCount(name, n, args.size());
+            for (const CarbonValue& a : args) {
+                if (a.type == CarbonValue::Type::STRING || a.type == CarbonValue::Type::NIL) {
+                    throw std::runtime_error("Function '" + name + "' takes only numbers");
+                }
+            }
+        };
+        const auto num = [&](size_t i) { return args[i].AsNumber(); };
+        const auto integer = [&](size_t i, CarbonIntKind kind, const char* typeName) {
+            return CarbonCoerceToType(args[i], CT_INT_BASE + static_cast<int>(kind), typeName).iVal;
+        };
+        const auto port = [&](size_t i) { return static_cast<uint16_t>(integer(i, CarbonIntKind::U16, "u16")); };
+        const auto byte = [&](size_t i) { return static_cast<uint8_t>(integer(i, CarbonIntKind::U8, "u8")); };
+        const auto i32 = [&](size_t i) { return static_cast<int>(integer(i, CarbonIntKind::I32, "i32")); };
+
+        if (name == "Cpp_GetNanoseconds") { expect(0); return fromU64(Cpp_GetNanoseconds()); }
+        if (name == "Cpp_VectorNorm4D") {
+            expect(4);
+            return CarbonValue::FromFloat(Cpp_VectorNorm4D(num(0), num(1), num(2), num(3)));
+        }
+        if (name == "Cpp_ApplyLowPassFilter") {
+            expect(3);
+            return CarbonValue::FromFloat(Cpp_ApplyLowPassFilter(num(0), num(1), num(2)));
+        }
+        if (name == "Cpp_ZipInnerProduct4D") {
+            expect(8);
+            return CarbonValue::FromFloat(Cpp_ZipInnerProduct4D(num(0), num(1), num(2), num(3),
+                                                                num(4), num(5), num(6), num(7)));
+        }
+        if (name == "Carbon_Inb") {
+            expect(1);
+            return CarbonValue::FromIntBits(Carbon_Inb(port(0)), CarbonIntKind::U8);
+        }
+        if (name == "Carbon_Outb") { expect(2); Carbon_Outb(port(0), byte(1)); return CarbonValue::Nil(); }
+        if (name == "Carbon_VgaClear") { expect(1); Carbon_VgaClear(byte(0)); return CarbonValue::Nil(); }
+        if (name == "Carbon_VgaWriteChar") {
+            expect(4);
+            Carbon_VgaWriteChar(i32(0), i32(1), static_cast<char>(byte(2)), byte(3));
+            return CarbonValue::Nil();
+        }
+        if (name == "Carbon_GetHardwareClockNs") { expect(0); return fromU64(Carbon_GetHardwareClockNs()); }
+        throw std::runtime_error("Unrecognized C++ interop function: " + name);
     }
 };
 

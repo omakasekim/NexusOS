@@ -3,9 +3,10 @@
 
 #include <string>
 #include <vector>
-#include <cctype>
+#include <cstdint>
 #include <unordered_map>
 #include <sstream>
+#include <stdexcept>
 
 enum class CarbonTokenType {
     // Keywords
@@ -84,12 +85,14 @@ public:
 
             char c = peek();
 
-            if (std::isalpha(c) || c == '_') {
+            if (isWordStart(c)) {
                 tokens.push_back(lexIdentifierOrKeyword());
-            } else if (std::isdigit(c)) {
+            } else if (isDigit(c)) {
                 tokens.push_back(lexNumber());
             } else if (c == '"') {
                 tokens.push_back(lexString());
+            } else if (c == '\'') {
+                tokens.push_back(lexCharacter());
             } else {
                 tokens.push_back(lexOperatorOrDelimiter());
             }
@@ -123,6 +126,9 @@ private:
         keywords_["choice"] = CarbonTokenType::CHOICE;
         keywords_["interface"] = CarbonTokenType::INTERFACE;
         keywords_["as"] = CarbonTokenType::AS;
+        keywords_["and"] = CarbonTokenType::LOGICAL_AND;
+        keywords_["or"] = CarbonTokenType::LOGICAL_OR;
+        keywords_["not"] = CarbonTokenType::LOGICAL_NOT;
         keywords_["true"] = CarbonTokenType::BOOLEAN_LITERAL;
         keywords_["false"] = CarbonTokenType::BOOLEAN_LITERAL;
 
@@ -134,6 +140,15 @@ private:
         keywords_["f64"] = CarbonTokenType::TYPE_F64;
         keywords_["bool"] = CarbonTokenType::TYPE_BOOL;
         keywords_["String"] = CarbonTokenType::TYPE_STRING;
+    }
+
+    // Plain ASCII tests: the <cctype> functions are undefined for bytes >= 0x80.
+    static bool isDigit(char c) { return c >= '0' && c <= '9'; }
+    static bool isWordStart(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+    static bool isWord(char c) { return isWordStart(c) || isDigit(c); }
+
+    [[noreturn]] static void fail(const std::string& msg, int line, int col) {
+        throw std::runtime_error("Lexer error at line " + std::to_string(line) + ", column " + std::to_string(col) + ": " + msg);
     }
 
     bool isAtEnd() const { return pos_ >= source_.size(); }
@@ -162,11 +177,13 @@ private:
                 }
             } else if (c == '/' && peekNext() == '*') {
                 // Multi-line comment
+                const int startLine = line_, startCol = col_;
                 advance(); advance();
                 while (!isAtEnd() && !(peek() == '*' && peekNext() == '/')) {
                     advance();
                 }
-                if (!isAtEnd()) { advance(); advance(); }
+                if (isAtEnd()) fail("Unterminated comment", startLine, startCol);
+                advance(); advance();
             } else {
                 break;
             }
@@ -177,49 +194,109 @@ private:
         int startLine = line_;
         int startCol = col_;
         std::string text;
-        while (!isAtEnd() && (std::isalnum(peek()) || peek() == '_')) {
+        while (!isAtEnd() && isWord(peek())) {
             text += advance();
         }
         auto it = keywords_.find(text);
         if (it != keywords_.end()) {
+            // The word operators share the spelling of their symbols from here on.
+            if (it->second == CarbonTokenType::LOGICAL_AND) text = "&&";
+            else if (it->second == CarbonTokenType::LOGICAL_OR) text = "||";
+            else if (it->second == CarbonTokenType::LOGICAL_NOT) text = "!";
             return {it->second, text, startLine, startCol};
         }
         return {CarbonTokenType::IDENTIFIER, text, startLine, startCol};
     }
 
+    // Decimal, 0x and 0b integers and decimal floats, with '_' between digits.
+    // Integer tokens carry their value in decimal.
     CarbonToken lexNumber() {
-        int startLine = line_;
-        int startCol = col_;
-        std::string text;
+        const int startLine = line_;
+        const int startCol = col_;
+        std::string raw;
         bool isFloat = false;
-        while (!isAtEnd() && std::isdigit(peek())) {
-            text += advance();
-        }
-        if (!isAtEnd() && peek() == '.' && std::isdigit(peekNext())) {
-            isFloat = true;
-            text += advance(); // consume '.'
-            while (!isAtEnd() && std::isdigit(peek())) {
-                text += advance();
+        const bool radixPrefix = peek() == '0' && (peekNext() == 'x' || peekNext() == 'b');
+        while (!isAtEnd()) {
+            if (isWord(peek())) {
+                const char c = advance();
+                if (c != '_') raw += c;
+                if (!radixPrefix && c == 'e' && (peek() == '+' || peek() == '-')) raw += advance();
+            } else if (!radixPrefix && !isFloat && peek() == '.' && isDigit(peekNext())) {
+                isFloat = true;
+                raw += advance();
+            } else {
+                break;
             }
         }
-        return {isFloat ? CarbonTokenType::NUMBER_FLOAT : CarbonTokenType::NUMBER_INT, text, startLine, startCol};
+        if (radixPrefix) {
+            const uint64_t base = raw[1] == 'x' ? 16 : 2;
+            uint64_t value = 0;
+            if (raw.size() == 2) fail("Number '" + raw + "' has no digits", startLine, startCol);
+            for (size_t i = 2; i < raw.size(); ++i) {
+                const char c = raw[i];
+                uint64_t digit = 99;
+                if (isDigit(c)) digit = static_cast<uint64_t>(c - '0');
+                else if (c >= 'A' && c <= 'F') digit = static_cast<uint64_t>(c - 'A') + 10;
+                else if (c >= 'a' && c <= 'f') digit = static_cast<uint64_t>(c - 'a') + 10;
+                if (digit >= base) fail("Invalid number '" + raw + "'", startLine, startCol);
+                if (value > (UINT64_MAX - digit) / base) fail("Number '" + raw + "' is too large for 64 bits", startLine, startCol);
+                value = value * base + digit;
+            }
+            return {CarbonTokenType::NUMBER_INT, std::to_string(value), startLine, startCol};
+        }
+        // digits [. digits] [e [+-] digits]
+        size_t i = 0;
+        const auto digits = [&] { const size_t from = i; while (i < raw.size() && isDigit(raw[i])) ++i; return i > from; };
+        bool ok = digits();
+        if (i < raw.size() && raw[i] == '.') { ++i; ok = digits() && ok; }
+        if (i < raw.size() && raw[i] == 'e') {
+            isFloat = true;
+            ++i;
+            if (i < raw.size() && (raw[i] == '+' || raw[i] == '-')) ++i;
+            ok = digits() && ok;
+        }
+        if (!ok || i != raw.size()) fail("Invalid number '" + raw + "'", startLine, startCol);
+        return {isFloat ? CarbonTokenType::NUMBER_FLOAT : CarbonTokenType::NUMBER_INT, raw, startLine, startCol};
+    }
+
+    char lexEscape(int line, int col) {
+        advance(); // consume the backslash
+        if (isAtEnd()) fail("Unterminated escape sequence", line, col);
+        const char c = advance();
+        switch (c) {
+            case 'n': return '\n';
+            case 't': return '\t';
+            case 'r': return '\r';
+            case '0': return '\0';
+            case '\\': case '"': case '\'': return c;
+            default: fail(std::string("Unknown escape sequence '\\") + c + "'", line, col);
+        }
     }
 
     CarbonToken lexString() {
-        int startLine = line_;
-        int startCol = col_;
+        const int startLine = line_;
+        const int startCol = col_;
         advance(); // consume opening "
         std::string text;
-        while (!isAtEnd() && peek() != '"') {
-            if (peek() == '\\') {
-                advance();
-                if (!isAtEnd()) text += advance();
-            } else {
-                text += advance();
-            }
+        while (!isAtEnd() && peek() != '"' && peek() != '\n') {
+            text += peek() == '\\' ? lexEscape(line_, col_) : advance();
         }
-        if (!isAtEnd()) advance(); // consume closing "
+        if (isAtEnd() || peek() != '"') fail("Unterminated string", startLine, startCol);
+        advance(); // consume closing "
         return {CarbonTokenType::STRING_LITERAL, text, startLine, startCol};
+    }
+
+    // 'c' is an integer literal holding the character code.
+    CarbonToken lexCharacter() {
+        const int startLine = line_;
+        const int startCol = col_;
+        advance(); // consume opening '
+        if (isAtEnd() || peek() == '\'' || peek() == '\n') fail("Empty character literal", startLine, startCol);
+        const char c = peek() == '\\' ? lexEscape(line_, col_) : advance();
+        if (static_cast<unsigned char>(c) >= 0x80) fail("Character literals must be ASCII", startLine, startCol);
+        if (isAtEnd() || peek() != '\'') fail("Unterminated character literal", startLine, startCol);
+        advance(); // consume closing '
+        return {CarbonTokenType::NUMBER_INT, std::to_string(static_cast<int>(c)), startLine, startCol};
     }
 
     CarbonToken lexOperatorOrDelimiter() {
@@ -269,8 +346,10 @@ private:
             case '}': return {CarbonTokenType::RBRACE, "}", startLine, startCol};
             case '[': return {CarbonTokenType::LBRACKET, "[", startLine, startCol};
             case ']': return {CarbonTokenType::RBRACKET, "]", startLine, startCol};
-            default: return {CarbonTokenType::UNKNOWN, std::string(1, c), startLine, startCol};
+            default: break;
         }
+        if (static_cast<unsigned char>(c) >= 0x80) fail("Only ASCII is allowed outside strings and comments", startLine, startCol);
+        fail(std::string("Unexpected character '") + c + "'", startLine, startCol);
     }
 };
 

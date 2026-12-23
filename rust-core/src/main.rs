@@ -1,43 +1,67 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
-mod simd_compute;
-mod ring_buffer;
 mod crypto_ledger;
+mod ring_buffer;
+mod simd_compute;
+
+/// Longest request line, and largest size of one benchmark run, accepted from a client.
+const MAX_REQUEST_BYTES: u64 = 1024;
+const MAX_ITERATIONS: usize = 100_000_000;
 
 static TOTAL_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static TOTAL_OPS: AtomicU64 = AtomicU64::new(0);
 
 fn handle_client(mut stream: TcpStream) {
-    let _peer = stream.peer_addr().map(|p| p.to_string()).unwrap_or_else(|_| "unknown".into());
-    let mut reader = BufReader::new(stream.try_clone().expect("Failed to clone stream"));
-    let mut line = String::new();
+    let Ok(read_half) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(read_half);
 
-    while let Ok(bytes_read) = reader.read_line(&mut line) {
-        if bytes_read == 0 {
-            break; // Connection closed
+    loop {
+        let mut raw = Vec::new();
+        match reader
+            .by_ref()
+            .take(MAX_REQUEST_BYTES)
+            .read_until(b'\n', &mut raw)
+        {
+            Ok(0) | Err(_) => break,
+            Ok(_) if raw.last() != Some(&b'\n') && raw.len() as u64 == MAX_REQUEST_BYTES => {
+                let _ = stream.write_all(b"{\"error\":\"Request is too long\"}\n");
+                break;
+            }
+            Ok(_) => {}
         }
+        let line = String::from_utf8_lossy(&raw);
 
         let trimmed = line.trim();
         TOTAL_REQUESTS.fetch_add(1, Ordering::Relaxed);
 
         if trimmed == "PING" {
-            let _ = stream.write_all(b"{\"status\":\"PONG\",\"engine\":\"Rust Core (nexus-daemon)\"}\n");
+            let _ = stream
+                .write_all(b"{\"status\":\"PONG\",\"engine\":\"Rust Core (nexus-daemon)\"}\n");
         } else if trimmed == "STATS" {
             let reqs = TOTAL_REQUESTS.load(Ordering::Relaxed);
             let ops = TOTAL_OPS.load(Ordering::Relaxed);
             let json = format!(
-                "{{\"engine\":\"Rust Core\",\"status\":\"ONLINE\",\"total_requests\":{},\"total_ops\":{},\"safety_model\":\"Ownership & Borrow Checker (0 Data Races)\"}}\n",
+                "{{\"engine\":\"Rust Core\",\"status\":\"ONLINE\",\"total_requests\":{},\"total_ops\":{},\"safety_model\":\"Ownership and borrow checking\"}}\n",
                 reqs, ops
             );
             let _ = stream.write_all(json.as_bytes());
         } else if trimmed.starts_with("BENCHMARK") {
             let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            let m_iters: usize = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(1000);
-            let t_samples: usize = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(500);
-            let c_blocks: usize = parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(50);
+            let size = |i: usize, default: usize| match parts.get(i) {
+                None => Some(default),
+                Some(text) => text.parse().ok().filter(|n| *n <= MAX_ITERATIONS),
+            };
+            let (Some(m_iters), Some(t_samples), Some(c_blocks)) =
+                (size(1, 1000), size(2, 500), size(3, 50))
+            else {
+                let _ = stream.write_all(b"{\"success\":false,\"error\":\"Benchmark sizes must be whole numbers up to 100000000\"}\n");
+                continue;
+            };
 
             TOTAL_OPS.fetch_add((m_iters + t_samples + c_blocks) as u64, Ordering::Relaxed);
 
@@ -56,8 +80,6 @@ fn handle_client(mut stream: TcpStream) {
         } else {
             let _ = stream.write_all(b"{\"error\":\"Unknown command\"}\n");
         }
-
-        line.clear();
     }
 }
 
@@ -74,7 +96,7 @@ fn main() {
         }
     };
 
-    println!("[Rust Core] Ready for high-throughput IPC/TCP connections.");
+    println!("[Rust Core] Ready for connections.");
 
     for stream in listener.incoming() {
         match stream {

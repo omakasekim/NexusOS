@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,6 +52,39 @@ type CarbonExecResult struct {
 	ElapsedNs     int64   `json:"elapsed_ns"`
 	StepsExecuted uint64  `json:"steps_executed"`
 	Error         string  `json:"error,omitempty"`
+	// ResultText is the exact result: a u64 beyond 2^53, a bool or a String
+	// does not fit into Result, which is 0 for the last two.
+	ResultText string `json:"result_text"`
+}
+
+func (r *CarbonExecResult) UnmarshalJSON(data []byte) error {
+	type plain CarbonExecResult
+	aux := struct {
+		*plain
+		Result json.RawMessage `json:"result"`
+	}{plain: (*plain)(r)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	r.Result = 0
+	r.ResultText = string(aux.Result)
+	if len(aux.Result) > 0 && aux.Result[0] == '"' {
+		return json.Unmarshal(aux.Result, &r.ResultText)
+	}
+	if r.ResultText == "" || r.ResultText == "true" || r.ResultText == "false" {
+		return nil
+	}
+	return json.Unmarshal(aux.Result, &r.Result)
+}
+
+// FloatArg formats a float argument without losing precision. The decimal point
+// keeps whole numbers floats.
+func FloatArg(v float64) string {
+	text := strconv.FormatFloat(v, 'g', -1, 64)
+	if !strings.ContainsAny(text, ".eIN") {
+		text += ".0"
+	}
+	return text
 }
 
 type CarbonASTResult struct {
@@ -129,19 +163,30 @@ func (cr *CarbonRunner) GetAST(filename string) (*CarbonASTResult, error) {
 	return &res, nil
 }
 
+// runnerError prefers the message the interpreter printed over the exit status.
+func runnerError(err error, output []byte) error {
+	var reported struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(output, &reported) == nil && reported.Error != "" {
+		return errors.New(reported.Error)
+	}
+	return fmt.Errorf("carbon-runner failed: %w (output: %s)", err, output)
+}
+
 // RunFunction executes a function in a .carbon file
-func (cr *CarbonRunner) RunFunction(filename, fnName string, arg string) (*CarbonExecResult, error) {
+func (cr *CarbonRunner) RunFunction(filename, fnName string, fnArgs ...string) (*CarbonExecResult, error) {
 	cleanName := filepath.Base(filename)
 	path := filepath.Join(cr.KernelsDir, cleanName)
 
 	args := []string{"--file", path, "--run", fnName}
-	if arg != "" {
+	for _, arg := range fnArgs {
 		args = append(args, "--arg", arg)
 	}
 
 	output, err := cr.runBinary(args...)
 	if err != nil {
-		return nil, fmt.Errorf("carbon-runner execution failed: %w (output: %s)", err, string(output))
+		return nil, runnerError(err, output)
 	}
 
 	var res CarbonExecResult
@@ -159,10 +204,13 @@ func (cr *CarbonRunner) RunCustomSource(source, fnName, arg string) (*CarbonExec
 	}
 	defer os.Remove(tmpFile.Name())
 
-	if _, err := tmpFile.WriteString(source); err != nil {
+	_, err = tmpFile.WriteString(source)
+	if closeErr := tmpFile.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return nil, nil, err
 	}
-	tmpFile.Close()
 
 	// 1. Get AST
 	astOut, err := cr.runBinary("--file", tmpFile.Name(), "--ast")
@@ -183,7 +231,7 @@ func (cr *CarbonRunner) RunCustomSource(source, fnName, arg string) (*CarbonExec
 
 	runOut, err := cr.runBinary(args...)
 	if err != nil {
-		return nil, &astRes, fmt.Errorf("carbon execution failed: %w (output: %s)", err, string(runOut))
+		return nil, &astRes, runnerError(err, runOut)
 	}
 
 	var execRes CarbonExecResult

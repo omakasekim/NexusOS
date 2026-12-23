@@ -1,191 +1,102 @@
-# NexusOS: Polyglot Microkernel & Operating System Architecture
+# NexusOS
 
 > Also available in Korean: [README.ko.md](README.ko.md)
 
-### Rust Microkernel Core (Ring 0) &bull; Google Carbon Device Drivers (Ring 1) &bull; Go Userspace Init (PID 1 / Ring 3)
-
-![NexusOS Architecture](https://img.shields.io/badge/OS-NexusOS%20Microkernel-purple)
-![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-brightgreen)
-![Go](https://img.shields.io/badge/Go-1.27%20PID%201%20Init-00ADD8?logo=go&logoColor=white)
-![Rust](https://img.shields.io/badge/Rust-1.99%20Microkernel%20Core-DEA584?logo=rust&logoColor=white)
-![Carbon](https://img.shields.io/badge/Google%20Carbon-Device%20Drivers-4285F4?logo=google&logoColor=white)
+![Go](https://img.shields.io/badge/Go-gateway-00ADD8?logo=go&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-services-DEA584?logo=rust&logoColor=white)
+![Carbon](https://img.shields.io/badge/Carbon-interpreted%20subset-4285F4)
 ![License](https://img.shields.io/badge/License-MIT%20(100%25%20Free)-green)
 
-**NexusOS** is an experimental, production-ready polyglot operating system designed to structure a modern OS across hardware privilege rings using the ideal programming language for each level:
+NexusOS shows how an operating system could be split between languages: a Rust kernel, device drivers in Carbon and a Go userspace. It is a **simulation made of ordinary processes**, for learning and experiments. It does not boot, does not touch hardware and does not isolate anything: the "rings" are labels in a process table.
 
-1. **Ring 0 (Kernel Space — Rust)**: Bare-metal microkernel core. Manages physical memory page tables, process control blocks (PCBs), preemptive round-robin task scheduler, interrupt descriptor table (IDT), Virtual File System (VFS: `/proc`, `/dev`, `/etc`), and system call dispatcher.
-2. **Ring 1 (Driver Space — Google Carbon Language)**: Hardware device drivers written in authentic `.carbon`. Direct memory-mapped I/O (MMIO), video framebuffer terminal, 16550 UART serial controller, PIT hardware timers, and NVMe block storage with seamless zero-overhead C++ hardware bridges.
-3. **Ring 3 (Userspace — Go)**: PID 1 system supervisor (`systemd`/`init` equivalent), virtual TTY shell, networking gateway, and live streaming web dashboard.
+What is real:
 
----
+- **An interpreter for a subset of [Carbon](https://github.com/carbon-language/carbon-lang)**, written in C++17 without dependencies: lexer, parser, syntax tree as JSON, and a runtime with exact integer widths, block scopes and limits against hostile source.
+- **A kernel simulation in Rust**: process table, round-robin scheduler model driven by a 100 Hz tick, in-memory file system with a generated `/proc`, kernel log, and system calls as text lines over TCP.
+- **A compute daemon in Rust** and the same three algorithms in Go and Carbon, so that results can be compared.
+- **A gateway in Go** with a REST API, a shell for the kernel simulation, a telemetry stream and a web page.
 
-## Operating System Ring Architecture
-
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│  RING 3: USERSPACE & ORCHESTRATION (Go - PID 1)                        │
-│  • nexus_init (PID 1 supervisor) & /bin/sh interactive TTY shell       │
-│  • Virtual File System access (/proc, /dev, /etc, /bin)                │
-│  • REST API gateway & real-time WebSocket / SSE telemetry              │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ (Syscall Interface: SYS_WRITE, SYS_SPAWN, ...)
-                                    ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│  RING 1: DEVICE DRIVERS & HARDWARE BUS (Google Carbon Language)        │
-│  • vga_framebuffer.carbon (Display memory mapping & text cursor)       │
-│  • serial_uart.carbon (16550 UART COM1 serial controller @ 0x3F8)      │
-│  • hardware_timer.carbon (8253 PIT clock oscillator & tick calibrator) │
-│  • block_device.carbon (64MB NVMe/SATA RAMDisk block device)           │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ (Direct MMIO / Port I/O Bridge)
-                                    ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│  RING 0: BARE-METAL MICROKERNEL (Rust Core - Port 9092)                │
-│  • Preemptive Round-Robin Task Scheduler (PCBs, context switching)     │
-│  • Memory Management Unit (4KB Paging, Page Frames, Slab Allocator)    │
-│  • Virtual File System (VFS: Inodes, ProcFS, DevFS, RamDisk)           │
-│  • Interrupt Descriptor Table (IDT) & dmesg ring buffer logging        │
-└────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Tech Stack & Language Roles
-
-| Layer | Language | Paradigm & Memory Model | Primary Responsibility |
-| :--- | :--- | :--- | :--- |
-| **Edge Gateway** | **Go (Golang)** | Concurrent CSP, Tri-Color Concurrent GC | Network ingress, SSE telemetry streaming, HTTP routing, concurrency orchestrator |
-| **Compute Core** | **Rust** | Systems, Compile-time Affine Ownership (Borrow Checker) | SIMD tensor transformations, lock-free ring buffers, cryptographic hashing |
-| **Successor Kernels** | **Google Carbon** | Modern C++ Successor, Direct Memory Layout | Carbon syntax parsing, AST execution, seamless zero-wrap C++ bridge (`import Cpp`) |
-
----
-
-## Directory Structure
+## How the parts connect
 
 ```
-polyglot-system/
-├── os-kernel/                           # NexusOS Rust Microkernel Core (Ring 0)
-│   ├── Cargo.toml                       # Produces microkernel daemon & cdylib
-│   └── src/
-│       ├── kernel.rs                    # Microkernel state, dmesg ring, syscalls
-│       ├── scheduler.rs                 # Round-robin preemptive scheduler & PCBs
-│       ├── vfs.rs                       # Virtual File System (/proc, /dev, /etc)
-│       └── main.rs                      # Microkernel TCP IPC Server (Port 9092)
-│
-├── os-carbon-drivers/                   # Google Carbon Device Drivers (Ring 1)
-│   ├── kernels/
-│   │   ├── vga_framebuffer.carbon       # Video text terminal memory driver
-│   │   ├── serial_uart.carbon           # 16550 UART COM1 serial driver
-│   │   ├── hardware_timer.carbon        # PIT timer & oscillator tick driver
-│   │   └── block_device.carbon          # NVMe/SATA RAMDisk block device driver
-│   └── include/
-│       └── carbon_hardware_bridge.h     # Port I/O and memory mapping C++ bridge
-│
-├── carbon/                              # Google Carbon Toolchain & Kernels
-│   ├── kernels/                         # 4D vector, filter, & crypto kernels
-│   ├── src/                             # Carbon lexer, parser, & runtime engine
-│   └── Makefile                         # Clang++ compilation
-│
-├── rust-core/                           # Rust SIMD Compute Core & Daemon (Port 9091)
-│   └── src/                             # Lock-free ring buffer, SIMD, crypto ledger
-│
-├── go-gateway/                          # Go Userspace Init (PID 1) & Web Dashboard (Port 8080)
-│   ├── main.go                          # HTTP server, syscall router, SSE broadcaster
-│   ├── engine/                          # KernelClient, RustClient, CarbonRunner
-│   └── static/                          # Interactive OS Desktop & Virtual Terminal UI
-│
-├── Makefile                             # Unified build & test commands (Unix/macOS/Windows)
-├── start.sh                             # macOS / Linux / Unix launcher script
-├── start.ps1                            # Windows native PowerShell launcher
-├── start.bat                            # Windows Command Prompt batch launcher
-└── README.md                            # System documentation
+Browser ── HTTP, SSE ──> go-gateway (127.0.0.1:8080)
+                           ├── TCP 9092 ──> os-kernel      kernel simulation (Rust)
+                           ├── TCP 9091 ──> rust-core      compute daemon (Rust)
+                           └── process ───> carbon-runner  Carbon interpreter (C++)
 ```
 
----
+| Directory | Contents |
+| :--- | :--- |
+| `carbon/` | Interpreter (`src/`), unit tests, benchmark and demo kernels |
+| `os-carbon-drivers/` | Four driver kernels and the simulated hardware they talk to |
+| `os-kernel/` | Kernel simulation: `kernel.rs`, `scheduler.rs`, `vfs.rs` |
+| `rust-core/` | Compute daemon |
+| `go-gateway/` | Gateway, shell and web page |
 
-## Quick Start (Windows, macOS & Linux)
+## Quick start
 
-### On macOS / Linux / Unix
+Needs a C++17 compiler, make, Rust and Go 1.22 or later.
+
 ```bash
-cd polyglot-system
-./start.sh
+./start.sh          # macOS and Linux
+.\start.ps1         # Windows PowerShell
 ```
-*(Or `./run_polyglot.sh` from the workspace root).*
 
-### On Windows (PowerShell or CMD)
-```powershell
-cd polyglot-system
-.\start.ps1
-```
-*(Or double-click `run_polyglot.bat` from File Explorer).*
+The launcher builds what is missing, starts both Rust services and the gateway, and opens `http://localhost:8080`. Set `NEXUS_NO_BROWSER=1` to keep `start.sh` from opening a browser.
 
-The launcher automatically compiles the Carbon toolchain, builds the Rust daemon with optimizations, compiles the Go gateway, launches both microservices, and opens the live web dashboard in your default browser at:
--> **`http://localhost:8080`**
-
-The gateway listens on `127.0.0.1` only, because `/api/carbon/custom` runs submitted Carbon code. Pass `-host 0.0.0.0` to `nexus-gateway` to expose it on the network deliberately. Every `carbon-runner` call has a 30 s timeout, and custom snippets also get a 50,000,000-step budget (`carbon-runner --max-steps <n>`).
-
-### Manual Build & Test via Make / CMake
 ```bash
-# Build all components (Carbon, Rust, Go)
-make build
-
-# Run unit and integration tests across all 3 languages
-make test
-
-# Carbon interpreter unit tests, plain and under ASan + UBSan
-make -C carbon test-unit
-make -C carbon sanitize
-
-# Start the full polyglot stack
-make run
+make build                 # everything
+make test                  # tests in all three languages
+make -C carbon sanitize    # interpreter tests under ASan and UBSan
 ```
 
----
+## The Carbon interpreter
 
-## Zip-Accelerated Equations: Why `.zip()` is Faster
+```bash
+carbon/bin/carbon-runner --file carbon/kernels/matrix_transform.carbon --run RunMatrixBenchmark --arg 1000
+carbon/bin/carbon-runner --file os-carbon-drivers/kernels/serial_uart.carbon --run DriverSelfTest --arg 1016
+carbon/bin/carbon-runner --file my.carbon --ast
+```
 
-In linear algebra and high-throughput telemetry evaluation, calculating vector dot products and envelope distances using index-based loops (`a[i] * b[i]`) forces compilers to insert **runtime bounds checks** on each element unless it can mathematically prove loop boundaries.
+`--arg` can be repeated and takes a whole number, a decimal number, `true`, `false` or text. `--max-steps <n>` stops long runs. The answer is one line of JSON. Exit status: 0 success, 1 unusable input, 2 the function failed.
 
-Using pairwise `.zip()` iteration (e.g., `a.iter().zip(b.iter())`):
-1. **Bounds Check Elimination**: Evaluates `min(a.len(), b.len())` upfront, completely removing per-element bounds checking branches in inner loops.
-2. **LLVM Auto-Vectorization**: LLVM recognizes iterator zip folds and generates unrolled **SIMD FMA (Fused Multiply-Add)** vector instructions (AVX2/AVX-512 on x86, NEON on ARM).
-3. **Multi-Vector Pipelines**: Evaluates complex equations such as `zip(signals, thresholds, weights)` in a single branchless vectorized pipeline.
+Supported:
 
----
+- `fn`, `var`, `let`, `if` / `else if` / `else`, `while`, `return`, recursion
+- `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, `String` (compare only), `auto`, casts with `as`
+- arithmetic, comparison, bit operators, `and` / `or` / `not` (also `&&`, `||`, `!`), `+=`, `-=`
+- decimal, `0x` and `0b` integers with `_`, floats with exponents, character literals
+- `package`, `import` and `choice` are parsed; `class` is skipped
 
-## Key Features
+Rules worth knowing: integer overflow wraps. In mixed arithmetic the wider type wins, and unsigned at equal width. An `f32` is rounded when it is stored, intermediate results are `f64`. Parameters and `let` cannot be assigned. Division by zero, shifts outside the width, unknown names and unknown types are errors.
 
-### 1. Tri-Language Benchmark Arena
-Run identical algorithms simultaneously across **Go**, **Rust**, and **Carbon** with exact parameter seeds:
-- **4D Vector Dot-Product**: Compares SIMD linear algebra speed and floating-point throughput.
-- **Sensor Anomaly Detection**: Tests conditional filtering, state decay, and multi-axis thresholds.
-- **Cryptographic Hasher**: Evaluates raw bitwise operations and loop throughput.
-- **Mathematical Parity**: Validates that all three languages produce mathematically identical results (down to 6 decimal places).
+Not supported: classes, generics, arrays, pointers, `for`, `break`, `match`, C++ headers in general. `Cpp.` reaches a fixed list of functions from `polyglot_bridge.h` and `carbon_hardware_bridge.h`. This project is not the Carbon toolchain and is not affiliated with it.
 
-### 2. Interactive Google Carbon Studio & In-Browser IDE
-- Inspect genuine Google Carbon Language source files (`.carbon`).
-- Edit Carbon code in real time in the in-browser editor.
-- Click **"Execute Kernel"** to run the Carbon code through the Carbon Lexer, Parser, and Runtime, observing direct zero-overhead calls to C++ headers.
-- Click **"Inspect Carbon AST"** to explore the JSON Abstract Syntax Tree generated from the Carbon grammar.
+## The benchmarks
 
-### 3. Real-Time Telemetry Stream (SSE at 4 Hz)
-- The Go gateway continuously simulates incoming high-frequency telemetry data (Temperature, Pressure, Vibration).
-- Streams flow into the Rust lock-free ring buffer and are evaluated against safety envelopes by the Carbon risk filter.
-- Live canvas visualizer draws smooth multi-series sparklines in real time.
+The page runs a dot product, a sensor filter and a hash mixing loop in Go, Rust and Carbon, and reports whether the three results agree (relative difference at most 1e-6). Go and Rust are compiled while Carbon is interpreted, here several hundred times slower. That says nothing about the speed of the real Carbon compiler. The hash is murmur-style mixing and not cryptographic.
 
----
+The Rust version uses `.zip()`. With optimization, rustc generates the same machine code for it as for an index loop over the common length: neither has bounds checks, the additions stay in order, and there is no fused multiply-add.
 
-## Polyglot REST API Reference
+## Safety
+
+The gateway listens on `127.0.0.1` because it runs submitted Carbon code. `-host 0.0.0.0` exposes it to the network deliberately, without any login. Carbon code has no access to files or the network. Every run ends after 30 s, custom snippets also after 50,000,000 steps.
+
+## REST API
 
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
-| `/api/status` | `GET` | Returns runtime health, Goroutines, Rust IPC status, and Carbon toolchain state |
-| `/api/benchmark` | `POST` | Triggers tri-language side-by-side benchmark with custom iteration counts |
+| `/api/status` | `GET` | State of the gateway, both Rust services and the Carbon runner |
+| `/api/benchmark` | `POST` | Runs the three benchmarks. Sizes: `matrix_iters` and `telemetry_samples` up to 1,000,000, `crypto_blocks` up to 50,000 |
 | `/api/carbon/files` | `GET` | Lists available `.carbon` kernel files |
 | `/api/carbon/file?name=...` | `GET` | Returns file contents and parsed AST for a specific Carbon kernel |
-| `/api/carbon/run` | `POST` | Executes a specific Carbon function with arguments |
-| `/api/carbon/custom` | `POST` | Compiles and executes custom Carbon code provided in the request body |
-| `/api/telemetry/stream` | `GET` | Server-Sent Events (SSE) feed of live sensor data and Carbon risk scores |
+| `/api/carbon/run` | `POST` | Runs a function of a bundled kernel file (`file`, `function`, `arg`) |
+| `/api/carbon/custom` | `POST` | Interprets the Carbon code in the request body (`source`, `function`, `arg`) |
+| `/api/telemetry/stream` | `GET` | Server-sent events: simulated sensor values with the Carbon kernel's risk score |
+| `/api/os/exec` | `POST` | Runs one shell command (`command`) against the kernel simulation |
+| `/api/os/status` | `GET` | Identity, memory and drivers of the kernel simulation |
+
+`POST` requests need `Content-Type: application/json` and at most 1 MiB. Errors are JSON objects with an `error` field. The API sends no CORS headers, and while it listens on a loopback address it refuses foreign `Host` headers, so other websites cannot run code through your browser.
 
 ---
 

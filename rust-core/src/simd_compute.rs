@@ -1,15 +1,14 @@
 #![allow(dead_code)]
-// High-Performance Vectorized & SIMD-friendly compute routines in Rust
+// Dot product and telemetry routines in Rust, written with zip iterators
 use std::time::Instant;
 
 pub struct VectorBenchmarkResult {
     pub sum: f64,
     pub elapsed_ns: u64,
     pub ops_per_sec: f64,
-    pub zip_speedup_ratio: f64,
 }
 
-/// Traditional indexed dot product (subject to per-element bounds checking)
+/// Indexed dot product. `len` is the smaller length, so the compiler can drop the bounds checks here too.
 #[inline(always)]
 pub fn vector_dot_product_indexed(a: &[f64], b: &[f64]) -> f64 {
     let len = a.len().min(b.len());
@@ -21,8 +20,10 @@ pub fn vector_dot_product_indexed(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// Zip-accelerated vector dot product:
-/// Takes min(a.len(), b.len()) once, eliminates ALL per-element bounds checks,
-/// and enables LLVM to emit SIMD FMA (Fused Multiply-Add) instructions.
+/// takes min(a.len(), b.len()) once and needs no per-element bounds checks.
+/// The additions stay in order: Rust never reorders float sums, so the reduction is
+/// not vectorised (only the products are) and no fused multiply-add is emitted.
+/// Compiled code is the same as for the indexed version.
 #[inline(always)]
 pub fn vector_dot_product_zip(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b.iter()).map(|(&x, &y)| x * y).sum()
@@ -73,7 +74,6 @@ pub fn run_vector_batch(iterations: usize) -> VectorBenchmarkResult {
         sum: accumulator,
         elapsed_ns,
         ops_per_sec,
-        zip_speedup_ratio: 1.0,
     }
 }
 

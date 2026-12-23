@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -21,196 +22,118 @@ type BenchmarkTaskReport struct {
 	Description string                    `json:"description"`
 	Iterations  int                       `json:"iterations"`
 	Languages   map[string]LanguageMetric `json:"languages"`
-	Fastest     string                    `json:"fastest"`
-	Speedup     string                    `json:"speedup"`
+	// ResultsMatch is true when all three languages ran and agree to 6 significant decimals.
+	ResultsMatch bool   `json:"results_match"`
+	Fastest      string `json:"fastest"`
+	Speedup      string `json:"speedup"`
 }
 
 type PolyglotBenchmarkSuite struct {
-	Timestamp    string                `json:"timestamp"`
-	MatrixTask   BenchmarkTaskReport   `json:"matrix_task"`
-	TelemetryTask BenchmarkTaskReport  `json:"telemetry_task"`
-	CryptoTask   BenchmarkTaskReport   `json:"crypto_task"`
-	Summary      string                `json:"summary"`
+	Timestamp     string              `json:"timestamp"`
+	MatrixTask    BenchmarkTaskReport `json:"matrix_task"`
+	TelemetryTask BenchmarkTaskReport `json:"telemetry_task"`
+	CryptoTask    BenchmarkTaskReport `json:"crypto_task"`
+	Summary       string              `json:"summary"`
 }
 
+var languageTraits = map[string]LanguageMetric{
+	"Go":     {Language: "Go", Paradigm: "Compiled, garbage-collected", MemoryModel: "Concurrent mark and sweep GC", InteropModel: "In process"},
+	"Rust":   {Language: "Rust", Paradigm: "Compiled, systems programming", MemoryModel: "Ownership and borrowing", InteropModel: "TCP to nexus-daemon"},
+	"Carbon": {Language: "Carbon (interpreted)", Paradigm: "Tree-walking interpreter for a Carbon subset", MemoryModel: "C++ interpreter values", InteropModel: "carbon-runner process"},
+}
+
+func measured(lang string, iterations int, value float64, elapsedNs int64) LanguageMetric {
+	m := languageTraits[lang]
+	m.ElapsedNs = elapsedNs
+	if elapsedNs > 0 { // a coarse clock can report 0, and JSON has no infinity
+		m.OpsPerSec = float64(iterations) / (float64(elapsedNs) / 1e9)
+	}
+	m.CalculatedValue = value
+	m.Status = "SUCCESS"
+	return m
+}
+
+func failed(lang string, err error) LanguageMetric {
+	m := languageTraits[lang]
+	m.Status = fmt.Sprintf("ERROR: %v", err)
+	return m
+}
+
+// conclude fills in which language was fastest and whether the results agree.
+func (t *BenchmarkTaskReport) conclude() {
+	var fastest, slowest LanguageMetric
+	low, high := math.Inf(1), math.Inf(-1)
+	ok := 0
+	for _, m := range t.Languages {
+		if m.Status != "SUCCESS" {
+			continue
+		}
+		ok++
+		low, high = math.Min(low, m.CalculatedValue), math.Max(high, m.CalculatedValue)
+		if ok == 1 || m.ElapsedNs < fastest.ElapsedNs {
+			fastest = m
+		}
+		if ok == 1 || m.ElapsedNs > slowest.ElapsedNs {
+			slowest = m
+		}
+	}
+	t.ResultsMatch = ok == len(languageTraits) && high-low <= 1e-6*math.Max(1, math.Abs(high))
+	if ok < 2 {
+		return
+	}
+	t.Fastest = fastest.Language
+	if fastest.ElapsedNs > 0 {
+		t.Speedup = fmt.Sprintf("%.1fx faster than %s", float64(slowest.ElapsedNs)/float64(fastest.ElapsedNs), slowest.Language)
+	}
+}
+
+// RunPolyglotBenchmark runs each algorithm in the three languages. A language that
+// cannot run is reported as such in its row; the others still count.
 func RunPolyglotBenchmark(rust *RustDaemonClient, carbon *CarbonRunner, matrixIters, telemetrySamples, cryptoBlocks int) (*PolyglotBenchmarkSuite, error) {
-	suite := &PolyglotBenchmarkSuite{
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-	}
+	rustRes, rustErr := rust.RunBenchmark(matrixIters, telemetrySamples, cryptoBlocks)
 
-	// 1. Matrix Task
-	matrixReport := BenchmarkTaskReport{
-		TaskName:    "4D Tensor & Vector Dot-Product (Zip-Accelerated)",
-		Description: "Vectorized linear algebra using pairwise .zip() iterator (bounds check elimination)",
-		Iterations:  matrixIters,
-		Languages:   make(map[string]LanguageMetric),
-	}
-
-	// Go
-	goVal, goNs := GoRunMatrixBenchmark(matrixIters)
-	matrixReport.Languages["Go"] = LanguageMetric{
-		Language:        "Go (Golang)",
-		Paradigm:        "Concurrent CSP, Garbage-Collected",
-		MemoryModel:     "Concurrent Tri-Color Mark & Sweep GC",
-		InteropModel:    "cgo / IPC Channels",
-		ElapsedNs:       goNs,
-		OpsPerSec:       float64(matrixIters) / (float64(goNs) / 1e9),
-		CalculatedValue: goVal,
-		Status:          "SUCCESS",
-	}
-
-	// Rust
-	rustRes, err := rust.RunBenchmark(matrixIters, telemetrySamples, cryptoBlocks)
-	if err == nil && rustRes.Success {
-		matrixReport.Languages["Rust"] = LanguageMetric{
-			Language:        "Rust",
-			Paradigm:        "Systems Programming, Zero-Cost Abstractions",
-			MemoryModel:     "Compile-Time Affine Types (Ownership & Borrowing)",
-			InteropModel:    "Zero-Overhead C-ABI (extern \"C\")",
-			ElapsedNs:       rustRes.Matrix.ElapsedNs,
-			OpsPerSec:       rustRes.Matrix.OpsSec,
-			CalculatedValue: rustRes.Matrix.Result,
-			Status:          "SUCCESS",
+	run := func(name, description string, iterations int, goValue float64, goNs int64,
+		rustPart func(*RustBenchmarkResult) (float64, int64), kernel, function string) BenchmarkTaskReport {
+		report := BenchmarkTaskReport{TaskName: name, Description: description, Iterations: iterations,
+			Languages: map[string]LanguageMetric{"Go": measured("Go", iterations, goValue, goNs)}}
+		if rustErr != nil {
+			report.Languages["Rust"] = failed("Rust", rustErr)
+		} else {
+			value, ns := rustPart(rustRes)
+			report.Languages["Rust"] = measured("Rust", iterations, value, ns)
 		}
-	} else {
-		matrixReport.Languages["Rust"] = LanguageMetric{
-			Language: "Rust",
-			Status:   fmt.Sprintf("ERROR: %v", err),
+		if res, err := carbon.RunFunction(kernel, function, fmt.Sprint(iterations)); err != nil {
+			report.Languages["Carbon"] = failed("Carbon", err)
+		} else {
+			report.Languages["Carbon"] = measured("Carbon", iterations, res.Result, res.ElapsedNs)
 		}
+		report.conclude()
+		return report
 	}
 
-	// Carbon
-	carbonMatrix, err := carbon.RunFunction("matrix_transform.carbon", "RunMatrixBenchmark", fmt.Sprintf("%d", matrixIters))
-	if err == nil && carbonMatrix.Success {
-		cOps := float64(matrixIters) / (float64(carbonMatrix.ElapsedNs) / 1e9)
-		matrixReport.Languages["Carbon"] = LanguageMetric{
-			Language:        "Carbon (Google Carbon-Lang)",
-			Paradigm:        "Modern C++ Successor, Bidirectional C++ Interop",
-			MemoryModel:     "Direct Memory Layout + Lifetime Annotations",
-			InteropModel:    "Zero-Wrap Direct C++ Bridge ('import Cpp')",
-			ElapsedNs:       carbonMatrix.ElapsedNs,
-			OpsPerSec:       cOps,
-			CalculatedValue: carbonMatrix.Result,
-			Status:          "SUCCESS",
-		}
-	} else {
-		matrixReport.Languages["Carbon"] = LanguageMetric{
-			Language: "Carbon",
-			Status:   fmt.Sprintf("ERROR: %v", err),
+	suite := &PolyglotBenchmarkSuite{Timestamp: time.Now().UTC().Format(time.RFC3339)}
+
+	matrixValue, matrixNs := GoRunMatrixBenchmark(matrixIters)
+	suite.MatrixTask = run("4D vector dot product", "Sum of dot products of 4-element vectors", matrixIters, matrixValue, matrixNs,
+		func(r *RustBenchmarkResult) (float64, int64) { return r.Matrix.Result, r.Matrix.ElapsedNs },
+		"matrix_transform.carbon", "RunMatrixBenchmark")
+
+	riskValue, riskNs := GoRunTelemetryBatch(telemetrySamples)
+	suite.TelemetryTask = run("Sensor filter and thresholds", "Low-pass filter and weighted threshold excess on three signals", telemetrySamples, riskValue, riskNs,
+		func(r *RustBenchmarkResult) (float64, int64) { return r.Telemetry.Risk, r.Telemetry.ElapsedNs },
+		"telemetry_filter.carbon", "RunTelemetryBatch")
+
+	hashValue, hashNs := GoRunCryptoBenchmark(cryptoBlocks)
+	suite.CryptoTask = run("32-bit hash mixing", "Chained murmur-style mixing (not a cryptographic hash)", cryptoBlocks, float64(hashValue), hashNs,
+		func(r *RustBenchmarkResult) (float64, int64) { return float64(r.Crypto.Hash), r.Crypto.ElapsedNs },
+		"crypto_primitives.carbon", "RunCryptoBenchmark")
+
+	matching := 0
+	for _, t := range []BenchmarkTaskReport{suite.MatrixTask, suite.TelemetryTask, suite.CryptoTask} {
+		if t.ResultsMatch {
+			matching++
 		}
 	}
-
-	suite.MatrixTask = matrixReport
-
-	// 2. Telemetry Task
-	telemetryReport := BenchmarkTaskReport{
-		TaskName:    "Sensor Anomaly Detection & Low-Pass Filter (Zip Vectorized)",
-		Description: "Multi-axis stream safety envelope evaluation using zip(signals, thresholds, weights)",
-		Iterations:  telemetrySamples,
-		Languages:   make(map[string]LanguageMetric),
-	}
-
-	// Go
-	goTVal, goTNs := GoRunTelemetryBatch(telemetrySamples)
-	telemetryReport.Languages["Go"] = LanguageMetric{
-		Language:        "Go (Golang)",
-		Paradigm:        "Concurrent CSP",
-		MemoryModel:     "Tri-Color GC",
-		InteropModel:    "Native Go Engine",
-		ElapsedNs:       goTNs,
-		OpsPerSec:       float64(telemetrySamples) / (float64(goTNs) / 1e9),
-		CalculatedValue: goTVal,
-		Status:          "SUCCESS",
-	}
-
-	// Rust
-	if err == nil && rustRes.Success {
-		rOps := float64(telemetrySamples) / (float64(rustRes.Telemetry.ElapsedNs) / 1e9)
-		telemetryReport.Languages["Rust"] = LanguageMetric{
-			Language:        "Rust",
-			Paradigm:        "Systems Programming",
-			MemoryModel:     "Borrow Checker",
-			InteropModel:    "Native IPC Ring Buffer",
-			ElapsedNs:       rustRes.Telemetry.ElapsedNs,
-			OpsPerSec:       rOps,
-			CalculatedValue: rustRes.Telemetry.Risk,
-			Status:          "SUCCESS",
-		}
-	}
-
-	// Carbon
-	carbonTelemetry, err := carbon.RunFunction("telemetry_filter.carbon", "RunTelemetryBatch", fmt.Sprintf("%d", telemetrySamples))
-	if err == nil && carbonTelemetry.Success {
-		cOps := float64(telemetrySamples) / (float64(carbonTelemetry.ElapsedNs) / 1e9)
-		telemetryReport.Languages["Carbon"] = LanguageMetric{
-			Language:        "Carbon (Google Carbon-Lang)",
-			Paradigm:        "Modern C++ Successor",
-			MemoryModel:     "Direct Memory Layout",
-			InteropModel:    "Zero-Wrap C++ Bridge",
-			ElapsedNs:       carbonTelemetry.ElapsedNs,
-			OpsPerSec:       cOps,
-			CalculatedValue: carbonTelemetry.Result,
-			Status:          "SUCCESS",
-		}
-	}
-	suite.TelemetryTask = telemetryReport
-
-	// 3. Crypto Task
-	cryptoReport := BenchmarkTaskReport{
-		TaskName:    "Bitwise Block Hasher & Checksum Chain",
-		Description: "High-frequency cryptographic integrity verification",
-		Iterations:  cryptoBlocks,
-		Languages:   make(map[string]LanguageMetric),
-	}
-
-	// Go
-	goCVal, goCNs := GoRunCryptoBenchmark(cryptoBlocks)
-	cryptoReport.Languages["Go"] = LanguageMetric{
-		Language:        "Go (Golang)",
-		Paradigm:        "Concurrent CSP",
-		MemoryModel:     "Tri-Color GC",
-		InteropModel:    "Native Go Engine",
-		ElapsedNs:       goCNs,
-		OpsPerSec:       float64(cryptoBlocks) / (float64(goCNs) / 1e9),
-		CalculatedValue: float64(goCVal),
-		Status:          "SUCCESS",
-	}
-
-	// Rust
-	if err == nil && rustRes.Success {
-		rOps := float64(cryptoBlocks) / (float64(rustRes.Crypto.ElapsedNs) / 1e9)
-		cryptoReport.Languages["Rust"] = LanguageMetric{
-			Language:        "Rust",
-			Paradigm:        "Systems Programming",
-			MemoryModel:     "Borrow Checker",
-			InteropModel:    "Native IPC Ring Buffer",
-			ElapsedNs:       rustRes.Crypto.ElapsedNs,
-			OpsPerSec:       rOps,
-			CalculatedValue: float64(rustRes.Crypto.Hash),
-			Status:          "SUCCESS",
-		}
-	}
-
-	// Carbon
-	carbonCrypto, err := carbon.RunFunction("crypto_primitives.carbon", "RunCryptoBenchmark", fmt.Sprintf("%d", cryptoBlocks))
-	if err == nil && carbonCrypto.Success {
-		cOps := float64(cryptoBlocks) / (float64(carbonCrypto.ElapsedNs) / 1e9)
-		cryptoReport.Languages["Carbon"] = LanguageMetric{
-			Language:        "Carbon (Google Carbon-Lang)",
-			Paradigm:        "Modern C++ Successor",
-			MemoryModel:     "Direct Memory Layout",
-			InteropModel:    "Zero-Wrap C++ Bridge",
-			ElapsedNs:       carbonCrypto.ElapsedNs,
-			OpsPerSec:       cOps,
-			CalculatedValue: carbonCrypto.Result,
-			Status:          "SUCCESS",
-		}
-	}
-	suite.CryptoTask = cryptoReport
-
-	suite.Summary = fmt.Sprintf(
-		"Polyglot execution complete across Go (Networking/GC), Rust (Borrow Checker/Zero-Cost SIMD), and Carbon (Google C++ Successor Interop). All algorithms executed with matching parameter seeds.",
-	)
-
+	suite.Summary = fmt.Sprintf("%d of 3 tasks ran in Go, Rust and Carbon with matching results. Go and Rust are compiled, Carbon is interpreted.", matching)
 	return suite, nil
 }

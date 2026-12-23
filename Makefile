@@ -11,19 +11,19 @@ all: build
 build: carbon rust kernel go
 
 carbon:
-	@echo "===> [1/4] Compiling Google Carbon Language Toolchain & Drivers..."
+	@echo "===> [1/4] Compiling the Carbon interpreter..."
 	@$(MAKE) -C carbon
 
 rust:
-	@echo "===> [2/4] Compiling Rust SIMD Core & Daemon..."
+	@echo "===> [2/4] Compiling the Rust compute daemon..."
 	@cd rust-core && cargo build --release
 
 kernel:
-	@echo "===> [3/4] Compiling NexusOS Rust Microkernel..."
+	@echo "===> [3/4] Compiling the Rust kernel simulation..."
 	@cd os-kernel && cargo build --release
 
 go:
-	@echo "===> [4/4] Compiling Go Gateway & Userspace Init (PID 1)..."
+	@echo "===> [4/4] Compiling the Go gateway..."
 	@cd go-gateway && go build -o bin/nexus-gateway$(EXE) .
 
 test: build
@@ -35,7 +35,7 @@ test: build
 	@echo "===> Running Rust Microkernel Tests..."
 	@cd os-kernel && cargo test
 	@echo "===> Running Go Tests..."
-	@cd go-gateway && go test -v ./engine/...
+	@cd go-gateway && go test ./...
 
 run: build
 ifeq ($(OS),Windows_NT)

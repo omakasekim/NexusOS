@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"strings"
 	"time"
 )
 
@@ -15,9 +14,9 @@ type RustDaemonClient struct {
 }
 
 type RustBenchmarkResult struct {
-	Success   bool   `json:"success"`
-	Engine    string `json:"engine"`
-	Matrix    struct {
+	Success bool   `json:"success"`
+	Engine  string `json:"engine"`
+	Matrix  struct {
 		Result    float64 `json:"result"`
 		ElapsedNs int64   `json:"elapsed_ns"`
 		OpsSec    float64 `json:"ops_sec"`
@@ -98,7 +97,8 @@ func (c *RustDaemonClient) RunBenchmark(matrixIters, telemetrySamples, cryptoBlo
 	}
 	defer conn.Close()
 
-	_ = conn.SetDeadline(time.Now().Add(c.Timeout))
+	// Computing takes longer than answering a ping.
+	_ = conn.SetDeadline(time.Now().Add(10 * c.Timeout))
 	cmd := fmt.Sprintf("BENCHMARK %d %d %d\n", matrixIters, telemetrySamples, cryptoBlocks)
 	fmt.Fprintf(conn, "%s", cmd)
 
@@ -109,6 +109,9 @@ func (c *RustDaemonClient) RunBenchmark(matrixIters, telemetrySamples, cryptoBlo
 		if err := json.Unmarshal([]byte(text), &res); err != nil {
 			return nil, fmt.Errorf("failed to parse Rust benchmark json: %w (got: %s)", err, text)
 		}
+		if !res.Success {
+			return nil, fmt.Errorf("Rust daemon refused the benchmark: %s", text)
+		}
 		return &res, nil
 	}
 	return nil, fmt.Errorf("no benchmark response from Rust daemon")
@@ -116,7 +119,7 @@ func (c *RustDaemonClient) RunBenchmark(matrixIters, telemetrySamples, cryptoBlo
 
 // --- PURE GO BASELINE IMPLEMENTATIONS (Identical algorithms for fair comparison) ---
 
-// GoZipDotProduct computes vector dot product using zipped pairwise iteration
+// GoZipDotProduct computes the dot product over the common length of a and b
 func GoZipDotProduct(a, b []float64) float64 {
 	n := len(a)
 	if len(b) < n {
@@ -143,7 +146,6 @@ func GoRunMatrixBenchmark(iterations int) (float64, int64) {
 		v1[2] = v * 2.0
 		v1[3] = 1.0
 
-		// Zip equation: pairwise multiplication without separate loop overhead
 		accumulator += GoZipDotProduct(v1, v2)
 	}
 
@@ -208,9 +210,4 @@ func GoRunCryptoBenchmark(blockCount int) (uint32, int64) {
 
 	elapsedNs := time.Since(start).Nanoseconds()
 	return acc, elapsedNs
-}
-
-// CleanString cleans raw text
-func CleanString(s string) string {
-	return strings.TrimSpace(s)
 }

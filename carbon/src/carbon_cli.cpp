@@ -2,8 +2,38 @@
 #include "carbon_parser.hpp"
 #include "carbon_runtime.hpp"
 #include <iostream>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <cerrno>
+#include <cstdlib>
+
+// A command-line value: a whole integer or decimal number, true/false, or text.
+static CarbonValue parseArgument(const std::string& text) {
+    if (text == "true" || text == "false") return CarbonValue::FromBool(text == "true");
+    if (!text.empty() && text.find_first_not_of("0123456789+-.eE") == std::string::npos) {
+        char* end = nullptr;
+        if (text.find_first_of(".eE") == std::string::npos) {
+            errno = 0;
+            const long long v = std::strtoll(text.c_str(), &end, 10);
+            if (*end == '\0' && end != text.c_str() && errno == 0) return CarbonValue::FromInt(v);
+            errno = 0;
+            const unsigned long long u = std::strtoull(text.c_str(), &end, 10);
+            if (*end == '\0' && end != text.c_str() && errno == 0 && text[0] != '-') {
+                return CarbonValue::FromIntBits(u, CarbonIntKind::U64);
+            }
+        } else {
+            const double d = std::strtod(text.c_str(), &end);
+            if (*end == '\0' && end != text.c_str()) return CarbonValue::FromFloat(d);
+        }
+    }
+    return CarbonValue::FromString(text);
+}
+
+static int usageError(const std::string& msg) {
+    std::cout << "{\"success\":false,\"error\":\"" << CarbonJsonEscape(msg) << "\"}\n";
+    return 1;
+}
 
 int main(int argc, char* argv[]) {
     std::string filePath = "";
@@ -11,7 +41,6 @@ int main(int argc, char* argv[]) {
     std::vector<CarbonValue> args;
     bool dumpAST = false;
     uint64_t maxSteps = 0;
-    bool serverMode = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -22,35 +51,27 @@ int main(int argc, char* argv[]) {
         } else if (arg == "--ast") {
             dumpAST = true;
         } else if (arg == "--max-steps" && i + 1 < argc) {
-            try {
-                maxSteps = std::stoull(argv[++i]);
-            } catch (...) {
-                std::cout << "{\"success\":false,\"error\":\"--max-steps expects a non-negative integer\"}\n";
-                return 1;
+            const std::string text = argv[++i];
+            errno = 0;
+            maxSteps = std::strtoull(text.c_str(), nullptr, 10);
+            if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos || errno != 0) {
+                return usageError("--max-steps expects a non-negative integer");
             }
-        } else if (arg == "--server") {
-            serverMode = true;
         } else if (arg == "--arg" && i + 1 < argc) {
-            std::string valStr = argv[++i];
-            try {
-                if (valStr.find('.') != std::string::npos) {
-                    args.push_back(CarbonValue::FromFloat(std::stod(valStr)));
-                } else {
-                    args.push_back(CarbonValue::FromInt(std::stoll(valStr)));
-                }
-            } catch (...) {
-                args.push_back(CarbonValue::FromString(valStr));
-            }
+            args.push_back(parseArgument(argv[++i]));
+        } else {
+            return usageError("Unknown option or missing value: " + arg);
         }
     }
 
-    if (filePath.empty() && !serverMode) {
-        std::cerr << "Usage: carbon-runner --file <source.carbon> [--run <fn>] [--arg <v>] [--ast] [--max-steps <n>] [--server]\n";
+    if (filePath.empty()) {
+        std::cerr << "Usage: carbon-runner --file <source.carbon> [--run <fn>] [--arg <v>] [--ast] [--max-steps <n>]\n";
         return 1;
     }
 
+    std::error_code ec;
     std::ifstream file(filePath);
-    if (!file.is_open() && !serverMode) {
+    if (!file.is_open() || std::filesystem::is_directory(filePath, ec)) {
         std::cout << "{\"success\":false,\"error\":\"Cannot open file: " << CarbonJsonEscape(filePath) << "\"}\n";
         return 1;
     }

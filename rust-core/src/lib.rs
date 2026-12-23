@@ -1,6 +1,6 @@
-pub mod simd_compute;
-pub mod ring_buffer;
 pub mod crypto_ledger;
+pub mod ring_buffer;
+pub mod simd_compute;
 
 use std::os::raw::c_char;
 

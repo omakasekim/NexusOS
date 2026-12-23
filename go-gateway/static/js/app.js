@@ -7,6 +7,10 @@ document.addEventListener('DOMContentLoaded', () => {
   initOsTerminal();
 });
 
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
 // --- 1. Status Polling ---
 async function initStatusPolling() {
   async function poll() {
@@ -42,9 +46,9 @@ function updateNodeCards(data) {
       rustStatus.textContent = 'ONLINE (Port 9091)';
       rustIndicator.className = 'status-indicator online';
       if (data.engine_rust.stats) {
-        rustDetail.textContent = `${data.engine_rust.stats.total_ops} ops | Zero Data Races`;
+        rustDetail.textContent = `${data.engine_rust.stats.total_ops} operations computed`;
       } else {
-        rustDetail.textContent = 'Lock-Free Ring Buffer';
+        rustDetail.textContent = 'Compute daemon';
       }
     } else {
       rustStatus.textContent = 'OFFLINE (Daemon down)';
@@ -52,6 +56,13 @@ function updateNodeCards(data) {
       rustDetail.textContent = 'Start nexus-daemon';
     }
   }
+
+  const carbonReady = Boolean(data.module_carbon && data.module_carbon.toolchain_ready);
+  document.getElementById('carbon-status').textContent = carbonReady ? 'READY' : 'NOT BUILT (run make carbon)';
+  document.getElementById('carbon-indicator').className = `status-indicator ${carbonReady ? 'online' : 'offline'}`;
+
+  const kernelOnline = Boolean(data.os_kernel && data.os_kernel.online);
+  document.getElementById('os-kernel-badge').textContent = kernelOnline ? 'KERNEL SIMULATION ONLINE' : 'KERNEL SIMULATION OFFLINE';
 }
 
 // --- 2. Google Carbon Interactive Studio ---
@@ -81,7 +92,9 @@ function initCarbonStudio() {
         const data = await res.json();
         codeEditor.value = data.content;
         currentAst = data.ast ? data.ast.ast : null;
-        consoleOutput.textContent = `// Loaded ${filename} successfully.\n// Ready to execute against Google Carbon Language toolchain.\n// Direct C++ interop headers linked via polyglot_bridge.h`;
+        consoleOutput.textContent = `// Loaded ${filename} successfully.\n// Edit it if you like, then execute it with the Carbon interpreter.`;
+      } else {
+        consoleOutput.textContent = `Error loading file: ${res.status} ${res.statusText}`;
       }
     } catch (e) {
       consoleOutput.textContent = `Error loading file: ${e.message}`;
@@ -101,7 +114,7 @@ function initCarbonStudio() {
     const config = kernelFunctionMap[filename] || { fn: 'RunMatrixBenchmark', arg: '1000' };
     const customSource = codeEditor.value;
 
-    consoleOutput.textContent = `Compiling and executing Carbon kernel...\nPackage: ${filename}\nTarget Function: ${config.fn}(${config.arg})\n---`;
+    consoleOutput.textContent = `Running the Carbon kernel...\nFile: ${filename}\nTarget Function: ${config.fn}(${config.arg})\n---`;
 
     try {
       const res = await fetch('/api/carbon/custom', {
@@ -120,14 +133,10 @@ function initCarbonStudio() {
         currentAst = data.ast ? data.ast.ast : currentAst;
         const ms = (exec.elapsed_ns / 1000000).toFixed(4);
         consoleOutput.textContent = [
-          `>>> [CARBON ENGINE EXECUTION SUCCESS] <<<`,
-          `Language:         Google Carbon-Lang (AST Runtime + C++ Bridge)`,
-          `Function:         ${exec.function}(${config.arg})`,
-          `Calculated Val:   ${exec.result}`,
-          `Elapsed Time:     ${exec.elapsed_ns} ns (${ms} ms)`,
-          `Steps Executed:   ${exec.steps_executed} AST instructions`,
-          `C++ Bridge FFI:   polyglot_bridge.h (Zero-Wrap ABI Compatibility)`,
-          `Status:           Verified Safe Execution`
+          `Function:   ${exec.function}(${config.arg})`,
+          `Result:     ${exec.result_text}`,
+          `Time:       ${exec.elapsed_ns} ns (${ms} ms), interpreted`,
+          `Steps:      ${exec.steps_executed}`
         ].join('\n');
       } else {
         consoleOutput.textContent = `Execution Error:\n${data.error || JSON.stringify(data)}`;
@@ -143,7 +152,7 @@ function initCarbonStudio() {
       consoleOutput.textContent = 'AST not available. Click "Execute Kernel" to build the AST.';
       return;
     }
-    consoleOutput.textContent = `=== GOOGLE CARBON ABSTRACT SYNTAX TREE (AST) ===\n` + JSON.stringify(currentAst, null, 2);
+    consoleOutput.textContent = `=== ABSTRACT SYNTAX TREE ===\n` + JSON.stringify(currentAst, null, 2);
   });
 }
 
@@ -199,7 +208,10 @@ function initTelemetryStream() {
   }
 
   // Connect SSE
+  const streamStatus = document.getElementById('stream-status');
   const sse = new EventSource('/api/telemetry/stream');
+  sse.onopen = () => { streamStatus.textContent = 'STREAMING (4 Hz)'; };
+  sse.onerror = () => { streamStatus.textContent = 'DISCONNECTED'; };
   sse.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data);
@@ -207,7 +219,7 @@ function initTelemetryStream() {
       valTemp.textContent = `${data.temperature} °C`;
       valPress.textContent = `${data.pressure} bar`;
       valVib.textContent = `${data.vibration} g`;
-      valRisk.textContent = `${data.carbon_risk}`;
+      valRisk.textContent = data.carbon_risk ?? 'unavailable';
 
       if (parseFloat(data.carbon_risk) > 5.0) {
         valRisk.style.color = '#ef4444';
@@ -224,7 +236,7 @@ function initTelemetryStream() {
       // Log append
       const line = document.createElement('div');
       line.className = 'log-line';
-      line.textContent = `[#${data.seq}] Go: Ingested | Rust: In RingBuffer | Carbon: Risk=${data.carbon_risk} (${data.status})`;
+      line.textContent = `[#${data.seq}] Carbon risk ${data.carbon_risk ?? 'unavailable'} (${data.status})`;
       logEntries.prepend(line);
       while (logEntries.children.length > 5) {
         logEntries.removeChild(logEntries.lastChild);
@@ -267,10 +279,11 @@ function initBenchmarkArena() {
         const suite = await res.json();
         renderBenchmarkSuite(suite, resultsContainer);
       } else {
-        resultsContainer.innerHTML = `<div class="placeholder-msg" style="color: #ef4444">Benchmark failed: ${res.statusText}</div>`;
+        const body = await res.json().catch(() => ({}));
+        resultsContainer.innerHTML = `<div class="placeholder-msg" style="color: #ef4444">Benchmark failed: ${escapeHtml(body.error || res.statusText)}</div>`;
       }
     } catch (e) {
-      resultsContainer.innerHTML = `<div class="placeholder-msg" style="color: #ef4444">Network error: ${e.message}</div>`;
+      resultsContainer.innerHTML = `<div class="placeholder-msg" style="color: #ef4444">Network error: ${escapeHtml(e.message)}</div>`;
     } finally {
       spinner.style.display = 'none';
       btnRun.disabled = false;
@@ -318,20 +331,28 @@ function renderBenchmarkSuite(suite, container) {
           </div>
           <div class="col-time">${ms} ms</div>
           <div class="col-ops">${ops} ops/sec</div>
-          <div class="col-val">Val: ${metric.calculated_value.toFixed(2)}</div>
+          <div class="col-val">Result: ${metric.calculated_value.toFixed(2)}</div>
         `;
       } else {
         col.innerHTML = `
           <div class="col-header">
             <span class="col-title" style="color: ${titleColor};">${langKey}</span>
           </div>
-          <div style="font-size: 0.8rem; color: #ef4444;">${metric ? metric.status : 'N/A'}</div>
+          <div style="font-size: 0.8rem; color: #ef4444;">${escapeHtml(metric ? metric.status : 'N/A')}</div>
         `;
       }
       langGrid.appendChild(col);
     });
 
     card.appendChild(langGrid);
+
+    const verdict = document.createElement('div');
+    verdict.className = 'col-ops';
+    verdict.textContent = [
+      task.results_match ? 'All three results match.' : 'The three results could not be confirmed to match.',
+      task.fastest && task.speedup ? `${task.fastest} was fastest, ${task.speedup}.` : ''
+    ].join(' ').trim();
+    card.appendChild(verdict);
     return card;
   }
 
@@ -372,13 +393,13 @@ function initOsTerminal() {
         if (data.output) {
           termOutput.textContent += data.output + '\n';
         } else if (data.error) {
-          termOutput.textContent += `[Syscall Error] ${data.error}\n`;
+          termOutput.textContent += `[Error] ${data.error}\n`;
         }
       } else {
         termOutput.textContent += `[Error] Failed to execute: ${res.statusText}\n`;
       }
     } catch (e) {
-      termOutput.textContent += `[Network Error] Microkernel connection failed: ${e.message}\n`;
+      termOutput.textContent += `[Network Error] Gateway not reachable: ${e.message}\n`;
     }
 
     termOutput.scrollTop = termOutput.scrollHeight;

@@ -75,13 +75,14 @@ struct CarbonExpr : public ASTNode {
 
 struct LiteralExpr : public CarbonExpr {
     std::string value;
-    bool isFloat;
-    bool isInt;
-    bool isBool;
-    bool isString;
+    bool isFloat = false;
+    bool isInt = false;
+    bool isBool = false;
+    bool isString = false;
     // Numeric value parsed once on first evaluation.
     mutable bool numericCached = false;
     mutable int64_t intCache = 0;
+    mutable bool isU64 = false;  // literal above the i64 range
     mutable double floatCache = 0.0;
 
     ASTNodeType GetType() const override { return ASTNodeType::LITERAL_EXPR; }
@@ -116,13 +117,24 @@ struct BinaryExpr : public CarbonExpr {
     }
 };
 
+struct UnaryExpr : public CarbonExpr {
+    char op = '-';  // '-' or '!'
+    std::shared_ptr<CarbonExpr> operand;
+
+    ASTNodeType GetType() const override { return ASTNodeType::UNARY_EXPR; }
+    std::string ToJSON() const override {
+        return std::string("{\"type\":\"UnaryExpr\",\"op\":\"") + op + "\",\"operand\":" + operand->ToJSON() + "}";
+    }
+};
+
 struct CastExpr : public CarbonExpr {
     std::shared_ptr<CarbonExpr> expr;
     std::string targetType;
+    mutable int typeId = -1;  // resolved from targetType by the interpreter on first use
 
     ASTNodeType GetType() const override { return ASTNodeType::CAST_EXPR; }
     std::string ToJSON() const override {
-        return "{\"type\":\"Cast\",\"target\":\"" + targetType + "\",\"expr\":" + expr->ToJSON() + "}";
+        return "{\"type\":\"Cast\",\"target\":\"" + CarbonJsonEscape(targetType) + "\",\"expr\":" + expr->ToJSON() + "}";
     }
 };
 
@@ -167,13 +179,14 @@ struct VariableDeclStmt : public CarbonStmt {
     bool isVar; // true = var (mutable), false = let (constant)
     std::string name;
     std::string typeAnnotation;
+    mutable int typeId = -1;  // resolved from typeAnnotation by the interpreter on first use
     std::shared_ptr<CarbonExpr> init;
 
     ASTNodeType GetType() const override { return ASTNodeType::VARIABLE_DECL; }
     std::string ToJSON() const override {
         std::stringstream ss;
         ss << "{\"type\":\"VarDecl\",\"kind\":\"" << (isVar ? "var" : "let")
-           << "\",\"name\":\"" << name << "\",\"dataType\":\"" << typeAnnotation << "\"";
+           << "\",\"name\":\"" << name << "\",\"dataType\":\"" << CarbonJsonEscape(typeAnnotation) << "\"";
         if (init) {
             ss << ",\"init\":" << init->ToJSON();
         }
@@ -255,21 +268,23 @@ struct ExprStmt : public CarbonStmt {
 struct Parameter {
     std::string name;
     std::string type;
+    mutable int typeId = -1;  // resolved from type by the interpreter on first use
 };
 
 struct FunctionDecl : public ASTNode {
     std::string name;
     std::vector<Parameter> params;
     std::string returnType;
+    mutable int returnTypeId = -1;  // resolved from returnType by the interpreter on first use
     std::vector<std::shared_ptr<CarbonStmt>> body;
 
     ASTNodeType GetType() const override { return ASTNodeType::FUNCTION; }
     std::string ToJSON() const override {
         std::stringstream ss;
-        ss << "{\"type\":\"Function\",\"name\":\"" << name << "\",\"ret\":\"" << returnType << "\",\"params\":[";
+        ss << "{\"type\":\"Function\",\"name\":\"" << name << "\",\"ret\":\"" << CarbonJsonEscape(returnType) << "\",\"params\":[";
         for (size_t i = 0; i < params.size(); ++i) {
             if (i > 0) ss << ",";
-            ss << "{\"name\":\"" << params[i].name << "\",\"type\":\"" << params[i].type << "\"}";
+            ss << "{\"name\":\"" << params[i].name << "\",\"type\":\"" << CarbonJsonEscape(params[i].type) << "\"}";
         }
         ss << "],\"body\":[";
         for (size_t i = 0; i < body.size(); ++i) {
@@ -287,7 +302,7 @@ struct PackageDecl : public ASTNode {
 
     ASTNodeType GetType() const override { return ASTNodeType::PACKAGE; }
     std::string ToJSON() const override {
-        return "{\"type\":\"Package\",\"name\":\"" + name + "\",\"role\":\"" + role + "\"}";
+        return "{\"type\":\"Package\",\"name\":\"" + CarbonJsonEscape(name) + "\",\"role\":\"" + role + "\"}";
     }
 };
 
@@ -297,7 +312,7 @@ struct ImportDecl : public ASTNode {
 
     ASTNodeType GetType() const override { return ASTNodeType::IMPORT; }
     std::string ToJSON() const override {
-        return "{\"type\":\"Import\",\"kind\":\"" + kind + "\",\"library\":\"" + libraryPath + "\"}";
+        return "{\"type\":\"Import\",\"kind\":\"" + kind + "\",\"library\":\"" + CarbonJsonEscape(libraryPath) + "\"}";
     }
 };
 
@@ -311,7 +326,7 @@ struct ChoiceDecl : public ASTNode {
         ss << "{\"type\":\"Choice\",\"name\":\"" << name << "\",\"variants\":[";
         for (size_t i = 0; i < variants.size(); ++i) {
             if (i > 0) ss << ",";
-            ss << "\"" << variants[i] << "\"";
+            ss << "\"" << CarbonJsonEscape(variants[i]) << "\"";
         }
         ss << "]}";
         return ss.str();
@@ -366,8 +381,9 @@ public:
                 file.functions.push_back(parseFunction());
             } else if (check(CarbonTokenType::CLASS)) {
                 skipClass();
-            } else {
-                advance(); // Skip unknown top-level tokens gracefully
+            } else if (!match(CarbonTokenType::SEMICOLON)) {
+                throw std::runtime_error("Parser error at line " + std::to_string(peek().line) +
+                                         ": Expected a package, import, choice, class or fn declaration (got: " + peek().text + ")");
             }
         }
 
@@ -490,7 +506,7 @@ private:
             std::string pName = consume(CarbonTokenType::IDENTIFIER, "Expected param name").text;
             consume(CarbonTokenType::COLON, "Expected ':'");
             std::string pType = parseTypeString();
-            fn->params.push_back({pName, pType});
+            fn->params.push_back({pName, pType, -1});
             if (!check(CarbonTokenType::RPAREN)) {
                 consume(CarbonTokenType::COMMA, "Expected ','");
             }
@@ -616,11 +632,15 @@ private:
 
         std::vector<std::shared_ptr<CarbonStmt>> elseBranch;
         if (match(CarbonTokenType::ELSE)) {
-            consume(CarbonTokenType::LBRACE, "Expected '{'");
-            while (!check(CarbonTokenType::RBRACE) && !isAtEnd()) {
-                elseBranch.push_back(parseStatement());
+            if (check(CarbonTokenType::IF)) {
+                elseBranch.push_back(parseIf());
+            } else {
+                consume(CarbonTokenType::LBRACE, "Expected '{'");
+                while (!check(CarbonTokenType::RBRACE) && !isAtEnd()) {
+                    elseBranch.push_back(parseStatement());
+                }
+                consume(CarbonTokenType::RBRACE, "Expected '}'");
             }
-            consume(CarbonTokenType::RBRACE, "Expected '}'");
         }
 
         auto ifStmt = std::make_shared<IfStmt>();
@@ -754,7 +774,7 @@ private:
     }
 
     std::shared_ptr<CarbonExpr> parseCast() {
-        auto expr = parsePrimary();
+        auto expr = parseUnary();
         while (match(CarbonTokenType::AS)) {
             std::string targetType = advance().text;
             auto cast = std::make_shared<CastExpr>();
@@ -765,6 +785,25 @@ private:
             expr = cast;
         }
         return expr;
+    }
+
+    std::shared_ptr<CarbonExpr> parseUnary() {
+        if (!check(CarbonTokenType::MINUS) && !check(CarbonTokenType::LOGICAL_NOT)) return parsePrimary();
+        NestingGuard guard(parseNesting_, kMaxParseNesting, "expression");
+        const char op = advance().text[0];
+        if (op == '-' && check(CarbonTokenType::NUMBER_INT)) {
+            // Folded, so that the smallest i64 can be written down.
+            auto lit = std::make_shared<LiteralExpr>();
+            lit->value = "-" + advance().text;
+            lit->isInt = true;
+            return lit;
+        }
+        auto unary = std::make_shared<UnaryExpr>();
+        unary->op = op;
+        unary->operand = parseUnary();
+        unary->depth = unary->operand->depth + 1;
+        if (unary->depth > kMaxExprDepth) throw std::runtime_error("Maximum expression depth exceeded");
+        return unary;
     }
 
     std::shared_ptr<CarbonExpr> parsePrimary() {

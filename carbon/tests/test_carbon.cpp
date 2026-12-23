@@ -198,7 +198,165 @@ static void testStepBudget() {
     CHECK(r.stepsExecuted <= 100001);
 }
 
+static std::string readFile(const std::string& path) {
+    std::ifstream f(path);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+static bool failsWith(const ExecutionResult& r, const std::string& part) {
+    if (!r.success && r.error.find(part) != std::string::npos) return true;
+    std::cerr << "  expected error containing '" << part << "', got "
+              << (r.success ? "success " + r.value.ToString() : r.error) << "\n";
+    return false;
+}
+
+static bool isInt(const ExecutionResult& r, int64_t want) {
+    if (r.success && r.value.type == CarbonValue::Type::INT && r.value.iVal == want) return true;
+    std::cerr << "  expected " << want << ", got " << (r.success ? r.value.ToString() : r.error) << "\n";
+    return false;
+}
+
+static bool isBool(const ExecutionResult& r, bool want) {
+    return r.success && r.value.type == CarbonValue::Type::BOOL && r.value.bVal == want;
+}
+
+static void testMixedWidthsAndNarrowTypes() {
+    // i32 + i64 is computed in 64 bits; it used to wrap to 32.
+    CHECK(isInt(runSource("fn F() -> i64 { var a: i32 = 1; var b: i64 = 5000000000; return a + b; }", "F"), 5000000001LL));
+    CHECK(isInt(runSource("fn F() -> i64 { var a: i32 = 1; var b: i64 = 5000000000; return b + a; }", "F"), 5000000001LL));
+    // A shift has the type of its left operand.
+    CHECK(isInt(runSource("fn F() -> i64 { var a: i64 = 1; var n: i32 = 40; return a << n; }", "F"), 1LL << 40));
+    CHECK(isInt(runSource("fn F() -> i32 { return (300 as u8) as i32; }", "F"), 44));
+    CHECK(isInt(runSource("fn F() -> i32 { return (200 as i8) as i32; }", "F"), -56));
+    CHECK(isInt(runSource("fn F() -> i32 { return (70000 as u16) as i32; }", "F"), 4464));
+    CHECK(isInt(runSource("fn F() -> i32 { return (40000 as i16) as i32; }", "F"), -25536));
+    CHECK(isInt(runSource("fn F() -> u8 { var a: u8 = 255; a += 1; return a; }", "F"), 0));
+    // f32 storage rounds to single precision.
+    auto r = runSource("fn F() -> f64 { var x: f32 = 0.1; return x as f64; }", "F");
+    CHECK(r.success && r.value.fVal == static_cast<double>(0.1f));
+    // The whole u64 range can be written down and compared with negatives.
+    r = runSource("fn F() -> u64 { return 18446744073709551615; }", "F");
+    CHECK(r.success && r.value.ToString() == "18446744073709551615");
+    CHECK(isBool(runSource("fn F() -> bool { var a: u64 = 1; return a > -1; }", "F"), true));
+    CHECK(failsWith(runSource("fn F() -> u64 { return 18446744073709551616; }", "F"), "too large"));
+    // An assignment converts to the declared type of the variable.
+    CHECK(isInt(runSource("fn F() -> i32 { var a: i32 = 1; a = 2.75; return a; }", "F"), 2));
+}
+
+static void testUnaryOperatorsAndLiterals() {
+    CHECK(isInt(runSource("fn F() -> i32 { return -1; }", "F"), -1));
+    CHECK(isInt(runSource("fn F() -> i64 { return -9223372036854775808; }", "F"), INT64_MIN));
+    CHECK(isInt(runSource("fn F(a: i32) -> i32 { return 3 - -a * 2; }", "F", {CarbonValue::FromInt(5)}), 13));
+    CHECK(isInt(runSource("fn F() -> i32 { var a: i32 = -2147483647 - 1; return -a; }", "F"), INT32_MIN));
+    CHECK(isBool(runSource("fn F() -> bool { return !(1 == 2); }", "F"), true));
+    CHECK(isBool(runSource("fn F() -> bool { return not false and (false or true); }", "F"), true));
+    CHECK(isInt(runSource("fn F() -> i32 { return 0xFF + 0b101 + 1_000; }", "F"), 1260));
+    CHECK(isInt(runSource("fn F() -> i32 { return ('=' as i32) + '\\n'; }", "F"), 71));
+    auto r = runSource("fn F() -> f64 { return 1.5e3; }", "F");
+    CHECK(r.success && r.value.fVal == 1500.0);
+    r = runSource("fn F() -> String { return \"a\\n\\\"b\"; }", "F");
+    CHECK(r.success && r.value.sVal == "a\n\"b");
+    std::string err;
+    CHECK(!parses("fn F() -> i32 { return " + std::string(100000, '-') + "1; }", &err) &&
+          err.find("depth") != std::string::npos);
+}
+
+static void testScopesAndBindings() {
+    CHECK(isInt(runSource("fn F() -> i32 { var x: i32 = 1; if (true) { var x: i32 = 2; } return x; }", "F"), 1));
+    CHECK(isInt(runSource("fn F() -> i32 { var x: i32 = 1; if (true) { x = 2; } return x; }", "F"), 2));
+    CHECK(failsWith(runSource("fn F() -> i32 { if (true) { var y: i32 = 2; } return y; }", "F"), "Undefined variable 'y'"));
+    CHECK(failsWith(runSource("fn F() -> i32 { nosuch = 2; return nosuch; }", "F"), "Undefined variable 'nosuch'"));
+    CHECK(failsWith(runSource("fn F() -> i32 { let x: i32 = 1; x = 2; return x; }", "F"), "Cannot assign to 'x'"));
+    CHECK(failsWith(runSource("fn F() -> i32 { let x: i32 = 1; x += 2; return x; }", "F"), "Cannot assign to 'x'"));
+    CHECK(failsWith(runSource("fn F() -> i32 { var x: i32 = 1; var x: i32 = 2; return x; }", "F"), "already declared"));
+    CHECK(failsWith(runSource("fn F() -> i32 { var x: i32; return x + 1; }", "F"), "before it has a value"));
+    CHECK(isInt(runSource("fn F() -> i32 { var x: i32; x = 4; return x; }", "F"), 4));
+    // The loop body is a fresh scope in every iteration.
+    CHECK(isInt(runSource("fn F() -> i32 { var i: i32 = 0; var s: i32 = 0; while (i < 3) { var k: i32 = i; s += k; i += 1; } return s; }", "F"), 3));
+}
+
+static void testTypeErrors() {
+    CHECK(isBool(runSource("fn F() -> bool { return \"a\" == \"b\"; }", "F"), false));
+    CHECK(isBool(runSource("fn F() -> bool { return \"a\" == \"a\"; }", "F"), true));
+    CHECK(failsWith(runSource("fn F() -> i32 { return \"a\" + 1; }", "F"), "numeric operands"));
+    CHECK(failsWith(runSource("fn F() -> i32 { return true + 1; }", "F"), "numeric operands"));
+    CHECK(failsWith(runSource("fn F() -> i32 { return \"7\"; }", "F"), "Cannot convert"));
+    CHECK(failsWith(runSource("fn F() -> i32 { var p: Point = 1; return p; }", "F"), "Unsupported type 'Point'"));
+    CHECK(failsWith(runSource("fn F() -> i32 { var a: i32 = 1; }", "F"), "without returning a value"));
+    CHECK(failsWith(runSource("fn G(a: i32) -> i32 { return a; } fn F() -> i32 { return G(); }", "F"), "expects 1 argument"));
+    CHECK(failsWith(runSource("fn G(a: i32) -> i32 { return a; } fn F() -> i32 { return G(1, 2); }", "F"), "expects 1 argument"));
+    CHECK(failsWith(runSource("fn F() -> f64 { return Cpp.Cpp_VectorNorm4D(1.0); }", "F"), "expects 4 argument"));
+    CHECK(failsWith(runSource("fn F() -> i32 { return 1; } fn F() -> i32 { return 2; }", "F"), "defined twice"));
+}
+
+static void testParserReportsWhatItCannotRead() {
+    std::string err;
+    CHECK(!parses("banana; fn F() -> i32 { return 1; }", &err));
+    CHECK(!parses("fn F() -> i32 { return 1; } /* open", &err));
+    CHECK(!parses("fn F() -> String { return \"open; }", &err));
+    CHECK(!parses("fn F() -> i32 { return 1 @ 2; }", &err));
+    CHECK(!parses("fn F() -> i32 { return 12abc; }", &err));
+    CHECK(!parses("fn F() -> i32 { return \xEA\xB0\x80; }", &err));
+    const std::string elseIf = "fn F(a: i32) -> i32 { if (a > 1) { return 1; } else if (a > 0) { return 2; } else { return 3; } }";
+    CHECK(isInt(runSource(elseIf, "F", {CarbonValue::FromInt(2)}), 1));
+    CHECK(isInt(runSource(elseIf, "F", {CarbonValue::FromInt(1)}), 2));
+    CHECK(isInt(runSource(elseIf, "F", {CarbonValue::FromInt(0)}), 3));
+    std::string chain = "fn F(a: i32) -> i32 { if (a == 0) { return 0; }";
+    for (int i = 0; i < 20000; ++i) chain += " else if (a == 1) { return 1; }";
+    chain += " return 2; }";
+    CHECK(!parses(chain, &err) && err.find("depth") != std::string::npos);
+}
+
+static void testShortestNumberText() {
+    CHECK(CarbonFloatText(0.1) == "0.1");
+    CHECK(CarbonFloatText(1e-9) == "1e-09");
+    CHECK(CarbonFloatText(1.0 / 3.0) == "0.3333333333333333");
+    CHECK(CarbonFloatText(2.0) == "2");
+}
+
+// Every bundled driver kernel runs against the simulated hardware bridge.
+static void testDriverKernels() {
+    const std::string dir = "../os-carbon-drivers/kernels/";
+    const std::string uart = readFile(dir + "serial_uart.carbon");
+    CHECK(isInt(runSource(uart, "InitSerialPort", {CarbonValue::FromInt(1016), CarbonValue::FromInt(1)}), 1));
+    CHECK(Carbon_Inb(1016 + 3) == 3);
+    CHECK(isInt(runSource(uart, "DriverSelfTest", {CarbonValue::FromInt(1016)}), 1));
+    CHECK(Carbon_Inb(0x1234) == 0xFF);  // nothing answers on an unused port
+
+    const std::string timer = readFile(dir + "hardware_timer.carbon");
+    CHECK(isInt(runSource(timer, "CalibrateTimerFrequency", {CarbonValue::FromInt(100)}), 11931));
+    CHECK(Carbon_Inb(0x43) == 54 && Carbon_Inb(0x40) == (11931 >> 8));
+    CHECK(isInt(runSource(timer, "CalibrateTimerFrequency", {CarbonValue::FromInt(1)}), 0));
+    auto r = runSource(timer, "BenchmarkTimerJitter", {CarbonValue::FromInt(100)});
+    CHECK(r.success && r.value.fVal >= 0.0);
+
+    const std::string vga = readFile(dir + "vga_framebuffer.carbon");
+    CHECK(isInt(runSource(vga, "InitDisplay", {CarbonValue::FromInt(7)}), 0));
+    CHECK(g_VgaBuffer[0] == 0x0720 && g_VgaBuffer[1999] == 0x0720);
+    CHECK(isInt(runSource(vga, "DrawStatusLine", {CarbonValue::FromInt(80), CarbonValue::FromInt(31)}), 80));
+    CHECK(g_VgaBuffer[79] == ((31 << 8) | '=') && g_VgaBuffer[80] == 0x0720);
+    CHECK(isInt(runSource(vga, "ProbeDevice", {CarbonValue::FromInt(0x3D4)}), 0));
+
+    const std::string blk = readFile(dir + "block_device.carbon");
+    CHECK(isInt(runSource(blk, "ValidateSector", {CarbonValue::FromInt(-1), CarbonValue::FromInt(8)}), 0));
+    CHECK(isInt(runSource(blk, "ValidateSector", {CarbonValue::FromInt(7), CarbonValue::FromInt(8)}), 1));
+    int32_t want = 7;
+    for (int32_t i = 0; i < 512; ++i) {
+        want = static_cast<int32_t>(static_cast<uint32_t>(want) * 31u + static_cast<uint32_t>(i));
+    }
+    CHECK(isInt(runSource(blk, "ComputeSectorChecksum", {CarbonValue::FromInt(7), CarbonValue::FromInt(512)}), want));
+}
+
 int main() {
+    testMixedWidthsAndNarrowTypes();
+    testUnaryOperatorsAndLiterals();
+    testScopesAndBindings();
+    testTypeErrors();
+    testParserReportsWhatItCannotRead();
+    testShortestNumberText();
+    testDriverKernels();
     testUnsignedAndSignedWidths();
     testCryptoKernelMatchesNativeU32();
     testRuntimeErrorsInsteadOfCrashes();

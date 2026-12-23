@@ -3,11 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Nexus Polyglot System: Go • Rust • Google Carbon</title>
+  <title>Nexus Polyglot System: Go • Rust • Carbon</title>
   <link rel="stylesheet" href="css/style.css">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=Plus+Jakarta+Sans:wght@300;400;600;700;800&display=swap" rel="stylesheet">
 </head>
 <body>
   <div class="app-container">
@@ -18,7 +15,7 @@
           <span class="dot-live"></span> CROSS-PLATFORM: WINDOWS • MACOS • LINUX
         </div>
         <h1>Nexus<span>Polyglot</span></h1>
-        <p class="subtitle">Unified Systems Architecture: <strong>Go Concurrency Gateway</strong> &bull; <strong>Rust SIMD / Zip Compute Core</strong> &bull; <strong>Google Carbon-Lang Kernels</strong></p>
+        <p class="subtitle">One demo in three languages: a <strong>Go gateway</strong>, <strong>Rust services</strong> and an <strong>interpreter for a subset of Carbon</strong></p>
       </div>
 
       <!-- Live Node Statuses -->
@@ -35,19 +32,19 @@
         <div class="node-card card-rust" id="node-rust">
           <div class="card-top">
             <span class="lang-tag tag-rust">Rust Engine</span>
-            <span class="status-indicator online" id="rust-indicator"></span>
+            <span class="status-indicator offline" id="rust-indicator"></span>
           </div>
           <div class="node-metric" id="rust-status">Connecting...</div>
-          <div class="node-detail" id="rust-detail">Lock-Free IPC / SIMD</div>
+          <div class="node-detail" id="rust-detail">Compute daemon</div>
         </div>
 
         <div class="node-card card-carbon" id="node-carbon">
           <div class="card-top">
             <span class="lang-tag tag-carbon">Google Carbon</span>
-            <span class="status-indicator online"></span>
+            <span class="status-indicator offline" id="carbon-indicator"></span>
           </div>
-          <div class="node-metric">Carbon-Lang AST</div>
-          <div class="node-detail">Zero-Wrap C++ Interop</div>
+          <div class="node-metric" id="carbon-status">Checking...</div>
+          <div class="node-detail">Interpreter for a Carbon subset</div>
         </div>
       </div>
     </header>
@@ -56,39 +53,39 @@
     <section class="section-topology">
       <div class="section-title">
         <span class="icon">[FLOW]</span>
-        <h2>Polyglot Interop Topology</h2>
-        <span class="badge">Real-Time Data Flow</span>
+        <h2>How the parts connect</h2>
+        <span class="badge">Processes on this computer</span>
       </div>
       <div class="topology-diagram">
         <div class="topo-step topo-client">
           <div class="topo-icon">[IO]</div>
-          <h4>Telemetry Ingestion</h4>
-          <p>Sensors & WebSocket Clients</p>
-          <div class="topo-tag">High-Frequency I/O</div>
+          <h4>Browser</h4>
+          <p>HTTP and server-sent events</p>
+          <div class="topo-tag">This page</div>
         </div>
         <div class="topo-arrow"><span class="flow-dot"></span>&rarr;</div>
 
         <div class="topo-step topo-go">
           <div class="topo-icon">[GO]</div>
           <h4>Go Gateway</h4>
-          <p>Goroutines & Stream Muxer</p>
-          <div class="topo-tag">CSP Concurrency</div>
+          <p>REST API, shell, sensor simulation</p>
+          <div class="topo-tag">127.0.0.1:8080</div>
         </div>
         <div class="topo-arrow"><span class="flow-dot"></span>&rarr;</div>
 
         <div class="topo-step topo-rust">
           <div class="topo-icon">[RUST]</div>
-          <h4>Rust Compute Core</h4>
-          <p>Lock-Free Ring Buffer & SIMD</p>
-          <div class="topo-tag">0 Data Races</div>
+          <h4>Rust Services</h4>
+          <p>Compute daemon, kernel simulation</p>
+          <div class="topo-tag">TCP 9091 and 9092</div>
         </div>
-        <div class="topo-arrow"><span class="flow-dot"></span>&rarr;</div>
+        <div class="topo-arrow"><span class="flow-dot"></span>&amp;</div>
 
         <div class="topo-step topo-carbon">
           <div class="topo-icon">[CARBON]</div>
-          <h4>Google Carbon Kernels</h4>
-          <p>Modern C++ Successor AST</p>
-          <div class="topo-tag">Zero-Overhead C++ FFI</div>
+          <h4>Carbon Kernels</h4>
+          <p>Risk filter, benchmarks, your code</p>
+          <div class="topo-tag">carbon-runner process</div>
         </div>
       </div>
     </section>
@@ -110,22 +107,22 @@
 
         <div class="benchmark-controls">
           <div class="control-group">
-            <label>Matrix Iterations</label>
-            <input type="number" id="input-matrix" value="2000" min="100" max="50000" step="500">
+            <label for="input-matrix">Matrix Iterations</label>
+            <input type="number" id="input-matrix" value="2000" min="1" max="1000000" step="1">
           </div>
           <div class="control-group">
-            <label>Telemetry Samples</label>
-            <input type="number" id="input-telemetry" value="1000" min="100" max="50000" step="250">
+            <label for="input-telemetry">Telemetry Samples</label>
+            <input type="number" id="input-telemetry" value="1000" min="1" max="1000000" step="1">
           </div>
           <div class="control-group">
-            <label>Crypto Blocks</label>
-            <input type="number" id="input-crypto" value="100" min="10" max="5000" step="10">
+            <label for="input-crypto">Crypto Blocks</label>
+            <input type="number" id="input-crypto" value="100" min="1" max="50000" step="1">
           </div>
         </div>
 
         <div class="zip-banner">
           <span class="zip-icon">[FLOW]</span>
-          <span><strong>Zip-Accelerated Equations:</strong> Pairwise <code>.zip()</code> iterator patterns eliminate runtime bounds checks and enable LLVM to generate hardware SIMD Fused Multiply-Add (FMA) instructions.</span>
+          <span><strong>Reading the numbers:</strong> Go and Rust are compiled, Carbon is run by a tree-walking interpreter, so its times say nothing about the real Carbon compiler.</span>
         </div>
 
         <!-- Benchmark Cards -->
@@ -141,10 +138,10 @@
         <div class="panel-header">
           <div class="header-left">
             <span class="icon">[CHART]</span>
-            <h3>Live Telemetry Stream</h3>
+            <h3>Simulated Telemetry Stream</h3>
           </div>
           <div class="telemetry-badge" id="stream-status">
-            <span class="pulse-green"></span> STREAMING (4 Hz)
+            <span>CONNECTING</span>
           </div>
         </div>
 
@@ -173,7 +170,7 @@
         </div>
 
         <div class="telemetry-log">
-          <div class="log-title">Polyglot Pipeline Execution Trace</div>
+          <div class="log-title">Latest samples</div>
           <div class="log-entries" id="telemetry-log-entries">
             <div class="log-line">Waiting for telemetry stream...</div>
           </div>
@@ -186,13 +183,13 @@
       <div class="panel-header">
         <div class="header-left">
           <span class="icon">[OS]</span>
-          <h3>NexusOS Polyglot Microkernel & Virtual Shell</h3>
-          <span class="badge" style="background: rgba(66, 133, 244, 0.15); color: #8ab4f8; border: 1px solid rgba(66, 133, 244, 0.3);">Ring 0: Rust &bull; Ring 1: Carbon Drivers &bull; Ring 3: Go PID 1</span>
+          <h3>NexusOS Kernel Simulation &amp; Shell</h3>
+          <span class="badge" style="background: rgba(66, 133, 244, 0.15); color: #8ab4f8; border: 1px solid rgba(66, 133, 244, 0.3);">Rust process, no hardware access</span>
         </div>
         <div class="os-quick-commands">
           <span class="quick-label">Quick Syscalls:</span>
           <button class="cmd-pill" data-cmd="ps">ps</button>
-          <button class="cmd-pill" data-cmd="uname -a">uname -a</button>
+          <button class="cmd-pill" data-cmd="uname">uname</button>
           <button class="cmd-pill" data-cmd="free">free</button>
           <button class="cmd-pill" data-cmd="dmesg">dmesg</button>
           <button class="cmd-pill" data-cmd="cat /proc/drivers">cat /proc/drivers</button>
@@ -208,20 +205,15 @@
             <span class="term-dot yellow"></span>
             <span class="term-dot green"></span>
           </div>
-          <div class="term-title">nexus-os — TTY1 — /bin/sh (Go PID 1 Init)</div>
-          <div class="term-status" id="os-kernel-badge"><span class="pulse-green"></span> KERNEL RING 0 ACTIVE</div>
+          <div class="term-title">nexus-sh</div>
+          <div class="term-status" id="os-kernel-badge">CHECKING</div>
         </div>
         <div class="terminal-body" id="os-terminal-output">
-[    0.000000] NexusOS Microkernel booting on Polyglot Architecture...
-[    0.000120] CPU0: Initializing Page Tables & Identity Mappings (4KB pages)
-[    0.000890] MMU: 16 GB Physical RAM detected | Slab Allocator active
-[    0.001420] CarbonBus: Loaded Google Carbon Device Drivers (vga_fb, uart, pit, blk)
-[    0.007800] Init: Handing execution to Go Userspace Init (PID 1)
 nexus-sh: Type 'help' to view available system commands.
         </div>
         <div class="terminal-input-row">
           <span class="terminal-prompt">root@nexus-os:~#</span>
-          <input type="text" id="os-terminal-input" placeholder="Type command (e.g. ps, uname -a, free, dmesg, cat /proc/cpuinfo, help)..." autocomplete="off" spellcheck="false">
+          <input type="text" id="os-terminal-input" aria-label="Shell command" placeholder="Type command (e.g. ps, free, dmesg, cat /proc/cpuinfo, help)..." autocomplete="off" spellcheck="false">
           <button id="btn-term-send" class="btn btn-primary btn-term">Exec</button>
         </div>
       </div>
@@ -232,11 +224,11 @@ nexus-sh: Type 'help' to view available system commands.
       <div class="panel-header">
         <div class="header-left">
           <span class="icon">[CARBON]</span>
-          <h3>Google Carbon Language Studio</h3>
-          <span class="badge badge-accent">Interactive AST & Runtime</span>
+          <h3>Carbon Studio</h3>
+          <span class="badge badge-accent">Carbon subset, interpreted</span>
         </div>
         <div class="studio-actions">
-          <select id="carbon-file-select" class="form-select">
+          <select id="carbon-file-select" aria-label="Kernel" class="form-select">
             <option value="matrix_transform.carbon">matrix_transform.carbon</option>
             <option value="telemetry_filter.carbon">telemetry_filter.carbon</option>
             <option value="crypto_primitives.carbon">crypto_primitives.carbon</option>
@@ -257,15 +249,15 @@ nexus-sh: Type 'help' to view available system commands.
             <span class="filename" id="current-filename">matrix_transform.carbon</span>
             <span class="tab-note">Live Editable Carbon Source</span>
           </div>
-          <textarea id="carbon-code-editor" spellcheck="false"></textarea>
+          <textarea id="carbon-code-editor" aria-label="Carbon source" spellcheck="false"></textarea>
         </div>
 
         <div class="output-pane">
           <div class="pane-tab">
-            <span>Execution Output & C++ Interop Bridge</span>
+            <span>Output</span>
           </div>
           <div class="console-output" id="carbon-console">
-            Select a kernel and click "Execute Kernel" to run through the Carbon engine.
+            Select a kernel and click "Execute Kernel" to run with the Carbon interpreter.
           </div>
         </div>
       </div>
@@ -274,10 +266,10 @@ nexus-sh: Type 'help' to view available system commands.
     <!-- Footer -->
     <footer class="app-footer">
       <div class="footer-left">
-        <strong>NexusPolyglot</strong> &bull; Free & Open-Source Polyglot Systems Reference Architecture
+        <strong>NexusPolyglot</strong> &bull; Go, Rust and Carbon side by side
       </div>
       <div class="footer-right">
-        Go 1.27 &bull; Rust 1.99 (Edition 2021) &bull; Google Carbon Language Toolchain
+        Not affiliated with the Carbon Language project
       </div>
     </footer>
   </div>

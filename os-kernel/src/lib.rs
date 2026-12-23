@@ -1,6 +1,6 @@
+pub mod kernel;
 pub mod scheduler;
 pub mod vfs;
-pub mod kernel;
 
 use std::os::raw::c_char;
 

@@ -31,6 +31,8 @@ jobs:
           go-version: "1.24"
       - name: Build Carbon Runner (C++17)
         run: make carbon
+      - name: Carbon Unit Tests under ASan and UBSan
+        run: make -C carbon sanitize
       - name: Lint & Test Rust Microkernel and SIMD Core
         run: |
           (cd os-kernel && cargo clippy --all-targets -- -D warnings && cargo test)

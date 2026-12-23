@@ -1,5 +1,6 @@
 #![allow(dead_code)]
-// Lock-Free High-Throughput Ring Buffer for Polyglot Telemetry
+// Fixed-size ring buffer for telemetry packets. push and pop take &mut self, so it
+// has one owner at a time; share it between threads behind a Mutex.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const BUFFER_CAPACITY: usize = 1024 * 16; // 16K slots
@@ -15,7 +16,7 @@ pub struct TelemetryPacket {
     pub anomaly_score: f32,
 }
 
-pub struct LockFreeRingBuffer {
+pub struct TelemetryRingBuffer {
     buffer: Vec<TelemetryPacket>,
     head: AtomicUsize,
     tail: AtomicUsize,
@@ -23,7 +24,7 @@ pub struct LockFreeRingBuffer {
     total_popped: AtomicUsize,
 }
 
-impl LockFreeRingBuffer {
+impl TelemetryRingBuffer {
     pub fn new() -> Self {
         let mut buf = Vec::with_capacity(BUFFER_CAPACITY);
         for _ in 0..BUFFER_CAPACITY {
@@ -77,8 +78,33 @@ impl LockFreeRingBuffer {
     }
 }
 
-impl Default for LockFreeRingBuffer {
+impl Default for TelemetryRingBuffer {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_order_across_the_wrap_and_drops_when_full() {
+        let mut rb = TelemetryRingBuffer::new();
+        let packet = |id| TelemetryPacket {
+            sensor_id: id,
+            ..Default::default()
+        };
+        for round in 0..3u32 {
+            for i in 0..(BUFFER_CAPACITY as u32 - 1) {
+                assert!(rb.push(packet(round * 100_000 + i)));
+            }
+            assert!(!rb.push(packet(7)));
+            for i in 0..(BUFFER_CAPACITY as u32 - 1) {
+                assert_eq!(rb.pop().unwrap().sensor_id, round * 100_000 + i);
+            }
+            assert!(rb.pop().is_none());
+        }
+        assert_eq!(rb.stats().2, 0);
     }
 }

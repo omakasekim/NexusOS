@@ -1,56 +1,72 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+mod kernel;
 mod scheduler;
 mod vfs;
-mod kernel;
 
 use kernel::KernelCore;
 
-fn handle_syscall_client(mut stream: TcpStream, kernel_arc: Arc<Mutex<KernelCore>>) {
-    let mut reader = BufReader::new(stream.try_clone().expect("Failed to clone syscall stream"));
-    let mut line = String::new();
+/// Longest request line accepted from a client.
+const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 
-    while let Ok(bytes_read) = reader.read_line(&mut line) {
-        if bytes_read == 0 {
-            break;
+fn handle_syscall_client(mut stream: TcpStream, kernel_arc: Arc<Mutex<KernelCore>>) {
+    let Ok(read_half) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(read_half);
+
+    loop {
+        let mut line = Vec::new();
+        // One byte more than allowed tells an over-long request from one that just fits.
+        match reader
+            .by_ref()
+            .take(MAX_REQUEST_BYTES + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) | Err(_) => return,
+            Ok(n) if n as u64 > MAX_REQUEST_BYTES => {
+                let _ =
+                    stream.write_all(b"{\"success\":false,\"error\":\"Request is too long\"}\n");
+                return;
+            }
+            Ok(_) => {}
         }
 
-        let trimmed = line.trim();
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        let call_type = tokens.first().copied().unwrap_or("");
-        let arg1 = tokens.get(1).copied().unwrap_or("");
-        let arg2 = tokens.get(2).copied().unwrap_or("");
-
         let resp_json = {
-            let mut k = kernel_arc.lock().unwrap();
-            k.handle_syscall(call_type, arg1, arg2)
+            let mut k = kernel_arc.lock().unwrap_or_else(PoisonError::into_inner);
+            k.handle_line(&String::from_utf8_lossy(&line))
         };
 
-        let _ = stream.write_all(resp_json.as_bytes());
-        let _ = stream.write_all(b"\n");
-        line.clear();
+        if stream
+            .write_all(resp_json.as_bytes())
+            .and_then(|()| stream.write_all(b"\n"))
+            .is_err()
+        {
+            return;
+        }
     }
 }
 
 fn main() {
     let port = 9092;
     let bind_addr = format!("127.0.0.1:{}", port);
-    println!("[NexusOS Kernel] Initializing Rust Microkernel on {}", bind_addr);
+    println!(
+        "[NexusOS Kernel] Initializing Rust Microkernel on {}",
+        bind_addr
+    );
 
     let kernel = Arc::new(Mutex::new(KernelCore::new()));
 
-    // 1. Hardware PIT Timer Tick & Preemptive Scheduler thread (100 Hz = 10ms)
+    // 1. Simulated timer tick (100 Hz) driving the scheduler model
     let kernel_tick = Arc::clone(&kernel);
-    thread::spawn(move || {
-        loop {
-            thread::sleep(Duration::from_millis(10));
-            let mut k = kernel_tick.lock().unwrap();
-            k.tick();
-        }
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_millis(10));
+        let mut k = kernel_tick.lock().unwrap_or_else(PoisonError::into_inner);
+        k.tick();
     });
 
     // 2. Syscall Listener socket
@@ -62,7 +78,7 @@ fn main() {
         }
     };
 
-    println!("[NexusOS Kernel] Microkernel online. Ready to dispatch system calls for Go PID 1 & Carbon drivers.");
+    println!("[NexusOS Kernel] Kernel simulation online, answering system calls.");
 
     for stream in listener.incoming() {
         match stream {

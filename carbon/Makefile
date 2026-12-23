@@ -10,6 +10,8 @@ else
     CXX ?= c++
 endif
 
+HEADERS = src/carbon_lexer.hpp src/carbon_parser.hpp src/carbon_runtime.hpp include/polyglot_bridge.h ../os-carbon-drivers/include/carbon_hardware_bridge.h
+
 CXXFLAGS = -std=c++17 -O3 -Wall -Wextra -I./include
 
 TARGET = bin/carbon-runner$(EXE)
@@ -18,13 +20,13 @@ TARGET = bin/carbon-runner$(EXE)
 
 all: $(TARGET)
 
-$(TARGET): src/carbon_cli.cpp src/carbon_lexer.hpp src/carbon_parser.hpp src/carbon_runtime.hpp include/polyglot_bridge.h
+$(TARGET): src/carbon_cli.cpp $(HEADERS)
 	@$(MKDIR)
 	$(CXX) $(CXXFLAGS) -o $(TARGET) src/carbon_cli.cpp
 
 UNIT_TEST = bin/test-carbon$(EXE)
 
-$(UNIT_TEST): tests/test_carbon.cpp src/carbon_lexer.hpp src/carbon_parser.hpp src/carbon_runtime.hpp include/polyglot_bridge.h
+$(UNIT_TEST): tests/test_carbon.cpp $(HEADERS)
 	@$(MKDIR)
 	$(CXX) $(CXXFLAGS) -o $(UNIT_TEST) tests/test_carbon.cpp
 

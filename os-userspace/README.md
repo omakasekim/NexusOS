@@ -1,7 +1,6 @@
-# NexusOS Userspace Layer (Go PID 1 Init)
+# NexusOS userspace
 
-The userspace orchestration daemon (`nexus_init`) runs at Ring 3 and is implemented in `go-gateway`:
-- Connects to the Rust Microkernel (Ring 0) over the high-speed Syscall socket (`127.0.0.1:9092`).
-- Provides the interactive TTY terminal shell (`nexus-sh`).
-- Dispatches hardware requests to Google Carbon Device Drivers in Ring 1 (`vga_framebuffer`, `serial_uart`, `hardware_timer`, `block_device`).
-- Serves the live web desktop and REST API on port `8080`.
+The userspace part of the simulation is implemented in `go-gateway`:
+- It sends system calls to the Rust kernel simulation as text lines over TCP (`127.0.0.1:9092`).
+- It provides the shell (`nexus-sh`) and serves the web page and REST API on port `8080`.
+- It runs Carbon kernels through `carbon-runner`.
