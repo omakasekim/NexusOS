@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.0] - 2026-12-24
 
 ### Fixed
 - **Driver kernels did not run**: the interpreter knew none of the `Carbon_*` hardware functions, and `vga_framebuffer.carbon` did not even parse. All four now run against a simulated port bus and text screen, with tests. `DriverSelfTest` returned "passed" without looking at the received byte, and `CalibrateTimerFrequency` overflowed the 16-bit divisor below 19 Hz.
