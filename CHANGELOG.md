@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.1] - 2027-01-02
 
 ### Fixed
 - **Wrong interpreter results**: `/` and `%` between a negative number and an unsigned type narrower than 64 bits. With `a: i32 = -1` and `b: u32 = 7`, `a % b` was 1 instead of 3.
