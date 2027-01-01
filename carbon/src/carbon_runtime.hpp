@@ -339,18 +339,24 @@ private:
             case OP_BOR: return CarbonValue::FromIntBits(a | b, kind);
             case OP_DIV:
             case OP_MOD: {
-                if (r.iVal == 0) {
+                // A negative operand of an unsigned operation is converted first: -1 as u32 is 2^32 - 1.
+                const auto operand = [kind](const CarbonValue& v) {
+                    return v.iVal < 0 && !CarbonIsSigned(kind)
+                               ? CarbonValue::FromIntBits(static_cast<uint64_t>(v.iVal), kind).iVal : v.iVal;
+                };
+                const int64_t x = operand(l), y = operand(r);
+                if (y == 0) {
                     throw std::runtime_error(op == OP_DIV ? "Division by zero in Carbon expression"
                                                           : "Modulo by zero in Carbon expression");
                 }
                 if (CarbonIsSigned(kind)) {
-                    const int64_t x = l.iVal, y = r.iVal;
                     if (x == INT64_MIN && y == -1) {
                         return CarbonValue::FromIntBits(op == OP_DIV ? static_cast<uint64_t>(x) : 0, kind);
                     }
                     return CarbonValue::FromIntBits(static_cast<uint64_t>(op == OP_DIV ? x / y : x % y), kind);
                 }
-                return CarbonValue::FromIntBits(op == OP_DIV ? a / b : a % b, kind);
+                const uint64_t ux = static_cast<uint64_t>(x), uy = static_cast<uint64_t>(y);
+                return CarbonValue::FromIntBits(op == OP_DIV ? ux / uy : ux % uy, kind);
             }
             case OP_SHL:
             case OP_SHR: {

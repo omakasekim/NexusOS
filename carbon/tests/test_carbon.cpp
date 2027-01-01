@@ -233,6 +233,11 @@ static void testMixedWidthsAndNarrowTypes() {
     CHECK(isInt(runSource("fn F() -> i32 { return (70000 as u16) as i32; }", "F"), 4464));
     CHECK(isInt(runSource("fn F() -> i32 { return (40000 as i16) as i32; }", "F"), -25536));
     CHECK(isInt(runSource("fn F() -> u8 { var a: u8 = 255; a += 1; return a; }", "F"), 0));
+    // A negative operand becomes unsigned at the width of the operation before it is divided.
+    CHECK(isInt(runSource("fn F() -> u32 { let a: i32 = -1; let b: u32 = 2; return a / b; }", "F"), 2147483647));
+    CHECK(isInt(runSource("fn F() -> u32 { let a: i32 = -1; let b: u32 = 7; return a % b; }", "F"), 3));
+    CHECK(isInt(runSource("fn F() -> u16 { let a: u16 = 65535; let b: i8 = -1; return a / b; }", "F"), 1));
+    CHECK(failsWith(runSource("fn F() -> u8 { let a: u8 = 9; return a / -256; }", "F"), "Division by zero"));
     // f32 storage rounds to single precision.
     auto r = runSource("fn F() -> f64 { var x: f32 = 0.1; return x as f64; }", "F");
     CHECK(r.success && r.value.fVal == static_cast<double>(0.1f));
