@@ -174,8 +174,14 @@ func runnerError(err error, output []byte) error {
 	return fmt.Errorf("carbon-runner failed: %w (output: %s)", err, output)
 }
 
+// errNoFunction: carbon-runner would only parse the file and report success.
+var errNoFunction = errors.New("missing function name")
+
 // RunFunction executes a function in a .carbon file
 func (cr *CarbonRunner) RunFunction(filename, fnName string, fnArgs ...string) (*CarbonExecResult, error) {
+	if fnName == "" {
+		return nil, errNoFunction
+	}
 	cleanName := filepath.Base(filename)
 	path := filepath.Join(cr.KernelsDir, cleanName)
 
@@ -220,6 +226,9 @@ func (cr *CarbonRunner) RunCustomSource(source, fnName, arg string) (*CarbonExec
 	}
 
 	// 2. Run function
+	if fnName == "" {
+		return nil, &astRes, errNoFunction
+	}
 	maxSteps := cr.CustomMaxSteps
 	if maxSteps == 0 {
 		maxSteps = DefaultCustomMaxSteps

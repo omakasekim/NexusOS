@@ -118,3 +118,24 @@ func TestTelemetryRiskComesFromCarbon(t *testing.T) {
 		t.Errorf("event without carbon-runner: %v", event)
 	}
 }
+
+// Without a name the interpreter only parses the file, which is not a run.
+func TestARunNeedsAFunctionName(t *testing.T) {
+	h := testHandler(t)
+	for target, body := range map[string]string{
+		"/api/carbon/custom": `{"source":"fn F() -> i32 { return 7; }"}`,
+		"/api/carbon/run":    `{"file":"matrix_transform.carbon"}`,
+	} {
+		rec := do(h, "POST", target, "application/json", body)
+		var res struct {
+			Success bool   `json:"success"`
+			Error   string `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("%s: %v in %s", target, err, rec.Body)
+		}
+		if res.Success || !strings.Contains(res.Error, "function name") {
+			t.Errorf("%s: %d %s", target, rec.Code, rec.Body)
+		}
+	}
+}

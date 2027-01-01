@@ -4,6 +4,7 @@
 
 ### Fixed
 - **Wrong interpreter results**: `/` and `%` between a negative number and an unsigned type narrower than 64 bits. With `a: i32 = -1` and `b: u32 = 7`, `a % b` was 1 instead of 3.
+- **Gateway**: `/api/carbon/run` and `/api/carbon/custom` without a `function` reported success and a result of 0 although nothing had run. They now answer with an error.
 
 ## [0.4.0] - 2026-12-24
 
